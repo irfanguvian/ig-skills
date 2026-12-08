@@ -18,6 +18,10 @@ AI agents are bad at testing their own code in a few known ways:
 
 This skill answers each one: expected values are worked out by hand in a spec, the tests are written from the approved spec only, never from the code's output, a hook locks the tests, and a mutation check proves the tests can fail.
 
+## Narrated videos
+
+A filmed UI flow is also narrated: per step, a voice says what is done and why it matters for the business (taken from `.learning/` or the ticket, never guessed), the captions match, and one mp4 comes out. See [narrated-video.md](narrated-video.md); the engine and its tests are in `narrated-video/`.
+
 ## How it works
 
 ```mermaid

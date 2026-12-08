@@ -102,12 +102,13 @@ Preference order (headed, real input events — project rules may name the Chrom
 Act like human QA: navigate page, click the actual button, type into the actual field, submit, observe. NOT just checking DOM exists. Console errors during flow = finding, include in report.
 
 **Filmed flow (Irfan, 2 Dec 2026) — when the project rules name a filming tool** (the project's `CLAUDE.local.md` names the tool and its folder; read the tool's README first). The film is then the driver for the flow proof, and the list above is for looking around, debugging and design compare.
-1. **Plan before the camera.** Each approved case's `Steps:` and `Expect:` become the flow's plan rows (step + expected), written into the flow file before any browser opens. Selectors are read from the code first. No deciding or searching while it records.
+1. **Plan before the camera.** Each approved case's `Steps:` and `Expect:` become the flow's plan rows (step + expected + why + source), written into the flow file before any browser opens. `why` is the business reason for the step and `source` names where it comes from (`.learning/…` or the ticket's expectation); never a guess (`narrated-video.md`). Selectors are read from the code first. No deciding or searching while it records.
 2. **Rehearse** with the tool's dry run (not recorded) until it passes. A rehearsal is never evidence.
 3. **Film once**, in a headed window. One flow file per case chain, one video per person in the flow. A film with dead air or a stuck wait is redone, not kept.
 4. **The video proves the flow.** Screenshots are only for a UI check or a before / after state, and every screenshot has the checked area in a red box. A long flow: the video plus one before and one after screenshot, nothing per step.
 5. Login and any code or magic link stay outside the recording.
 6. The film's own checks decide: a failed film is FAIL, never re-cut. Look at the video (frames at the key moments) before you call it PASS: a headed film can differ from the rehearsal.
+7. **Narrated.** Every film is narrated (`narrated-video.md`): voice first, each step holds for its line, then video + voice + captions are merged into `<flow>-<actor>-<width>-narrated.mp4`. That narrated mp4 is the video in the report. A missing or failed narration is FAIL.
 
 **No filming tool named** → screenshot at each key step: initial state, after input, after action, final/error state, each with the checked area marked. Save to `docs/verification/screenshots/<YYYY-MM-DD>-<slug>-<step>.png`.
 
@@ -158,7 +159,7 @@ HTTP 200
 
 ### Test 2: <name> — PASS
 Plan: 1. open /login → form shows 2. type email, click "Sign in" → dashboard shows
-Video: [login flow, 0:12](films/2026-08-28-login-user-1440.mp4)
+Video: [login flow, narrated, 0:31](films/2026-08-28-login-user-1440-narrated.mp4)
 Before / after (checked area in the red box): ![before](films/shots/01-user-before.png) ![after](films/shots/02-user-after.png)
 
 ## Summary

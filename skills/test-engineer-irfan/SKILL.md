@@ -105,7 +105,7 @@ flowchart TD
    - Not installed → AskUserQuestion before install. No → manual: `cp <file> <scratchpad>/<name>.bak`. Apply 3-5 mutations one at a time (flip `>`/`>=`, `ceil`/`floor`, change a constant, remove a branch). Run tests after each, record killed/survived. Restore from backup, then `git diff --quiet <file>` proves restore.
    - Survivor → the user unlocks (tests and specs are locked) → new spec row, the user approves → test → red check → `lock` again.
 4. Final report (`templates.md` §Report): rule → test table, suite counts (quoted), lock verify output, mutation survivors. Screenshots attached as evidence only.
-5. Behaviour change on a running app → E2E evidence pass per `e2e-qa.md`. A UI flow is filmed when the project names a filming tool (`e2e-qa.md` "Filmed flow": plan step + expected, rehearse, film once; screenshots only before / after, checked area in a red box).
+5. Behaviour change on a running app → E2E evidence pass per `e2e-qa.md`. A UI flow is filmed when the project names a filming tool (`e2e-qa.md` "Filmed flow": plan step + expected + why + source, rehearse, film once, narrated per `narrated-video.md`; screenshots only before / after, checked area in a red box).
 6. Update the module doc: `## Specs` line + new learnings. Tell the user: "run `bash ~/.claude/hooks/test-lock.sh unlock` when satisfied."
 
 ## Lite path (one-rule bugfix)

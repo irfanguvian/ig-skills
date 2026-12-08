@@ -1,0 +1,13 @@
+{
+  "name": "narrated-video",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Narrates filmed UI test flows: a spoken business reason per step, matching captions, one merged mp4.",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  }
+}
