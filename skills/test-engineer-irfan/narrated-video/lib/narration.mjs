@@ -97,3 +97,36 @@ export function buildMergeArguments({ video, clips, closing, srt, videoMs, out }
     out,
   ];
 }
+
+// Video clock with tenths, e.g. 00:09.5: precise enough to point at a moment.
+function formatTranscriptTime(ms) {
+  const tenths = Math.round(ms / 100);
+  const minutes = String(Math.floor(tenths / 600)).padStart(2, '0');
+  const seconds = ((tenths % 600) / 10).toFixed(1).padStart(4, '0');
+  return `${minutes}:${seconds}`;
+}
+
+const escapeCell = (value) => String(value ?? '').replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ');
+
+// The captions as a readable file next to the video: a reviewer quotes a time or a step, the agent finds the context.
+export function buildCaptionTranscript({ flowName, actorLabel, width, videoFile, baseUrl, filmedAt, passed, error, findings = [], cues }) {
+  const lines = [
+    `# Captions: ${flowName} (${actorLabel}, ${width} px)`,
+    '',
+    `Video: ${videoFile} · Result: ${passed ? 'PASS' : 'FAIL'} · App: ${baseUrl} · Filmed: ${filmedAt}`,
+  ];
+  if (error) lines.push(`Error: ${error}`);
+  findings.forEach((finding) => lines.push(`Finding: ${finding.name} (${finding.error})`));
+  lines.push('', '| # | Time | Step | Voice and caption | Expected | Source |', '|---|---|---|---|---|---|');
+  let number = 0;
+  for (const cue of cues) {
+    const time = `${formatTranscriptTime(cue.startMs)}–${formatTranscriptTime(cue.endMs)}`;
+    if (cue.step) {
+      number += 1;
+      lines.push(`| ${number} | ${time} | ${escapeCell(cue.step.title)} | ${escapeCell(cue.text)} | ${escapeCell(cue.step.expected)} | ${escapeCell(cue.step.source)} |`);
+    } else {
+      lines.push(`| end | ${time} | Closing line | ${escapeCell(cue.text)} | | film result |`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}

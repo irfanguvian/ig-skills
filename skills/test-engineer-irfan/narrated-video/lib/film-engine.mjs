@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:f
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { checkNarratedVideo, mergeNarratedVideo } from './merge.mjs';
-import { checkLearningSources, getCaptionText, getClosingLine, getCuesForActor, getHoldMs, getSpokenText, validateNarratedPlan } from './narration.mjs';
+import { buildCaptionTranscript, checkLearningSources, getCaptionText, getClosingLine, getCuesForActor, getHoldMs, getSpokenText, validateNarratedPlan } from './narration.mjs';
 import { assertBaseUrlAllowed } from './settings.mjs';
 import { createVoiceClip, createVoiceClips, getMediaDurationMs } from './voice.mjs';
 
@@ -166,6 +166,11 @@ async function convertVideoToMp4(webmPath) {
   }
 }
 
+function getLocalClockText(date) {
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 // Errors thrown before the browser opens (plan, sources, host, voice) are marked, so a caller can exit 2.
 function markErrorsAsBeforeFilming(run) {
   try {
@@ -186,7 +191,8 @@ async function mergeActorNarration(actor, { outDir, outName, closing, gapMs }) {
   const cues = [...getCuesForActor(actor.steps.map(({ atMs, spoken }) => ({ atMs, spoken })), closingAtMs), closingCue];
   const out = path.join(outDir, outName);
   await mergeNarratedVideo({ video: path.join(outDir, actor.videoMp4), videoMs, clips, closing: { file: closing.file, atMs: closingAtMs, clipMs: closing.clipMs }, cues, out });
-  return { file: outName, srt: outName.replace(/\.mp4$/, '.srt'), check: await checkNarratedVideo(out) };
+  const stepCues = cues.map((cue, index) => ({ ...cue, step: actor.steps[index] ? { title: actor.steps[index].title, expected: actor.steps[index].expected, source: actor.steps[index].source } : null }));
+  return { file: outName, srt: outName.replace(/\.mp4$/, '.srt'), check: await checkNarratedVideo(out), cues: stepCues };
 }
 
 // The merged file must carry video, voice and captions, and be long enough for the closing line.
@@ -410,6 +416,11 @@ export async function filmFlow(flow, options = {}, project = {}) {
         actor.narrated = await mergeActorNarration(actor, { outDir, outName, closing, gapMs: settings.gapMs });
         actor.video = outName;
         actor.narratedError = getNarratedCheckProblem(actor.narrated.check, actor.filmedMs + closing.clipMs);
+        // The captions as a readable file, so the reviewer can point at a time or a step.
+        const captionsFile = outName.replace(/\.mp4$/, '.captions.md');
+        writeFileSync(path.join(outDir, captionsFile), buildCaptionTranscript({ flowName: flow.name, actorLabel: actor.label, width, videoFile: outName, baseUrl, filmedAt: getLocalClockText(new Date()), passed: filmPassed && !actor.narratedError, error: error || actor.narratedError, findings, cues: actor.narrated.cues }));
+        actor.narrated.captions = captionsFile;
+        delete actor.narrated.cues;
       } catch (mergeError) {
         actor.narratedError = getFirstLineOfError(mergeError);
       }

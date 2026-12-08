@@ -104,5 +104,5 @@ Then: `orphan tests: none` · `rules without test: none`.
 ## Mutation
 | mutation | file:line | killed by | survived? |
 ## Evidence
-<narrated video path per filmed flow + before / after screenshot paths, evidence only>
+<narrated video path + its .captions.md per filmed flow + before / after screenshot paths, evidence only>
 ```

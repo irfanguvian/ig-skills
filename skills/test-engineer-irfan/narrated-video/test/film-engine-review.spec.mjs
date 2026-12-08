@@ -49,6 +49,13 @@ describe('a failed film', () => {
     expect(cues.map((cue) => cue.text).join(' ')).not.toMatch(/passed/);
     const [first] = actor.steps;
     expect(closing.startMs).toBeGreaterThanOrEqual(first.atMs + first.clipMs + 100);
+    const captions = readFileSync(path.join(outDir, actor.narrated.captions), 'utf8');
+    expect(actor.narrated.captions).toBe('review-test-guest-1440-narrated.captions.md');
+    expect(captions).toContain('Result: FAIL');
+    expect(captions).toContain('Error: Saved never showed');
+    expect(captions).toContain('| 1 | ');
+    expect(captions).toContain('| Open the page | Open the page. A user starts here. | The page shows | ticket:T-1 row 1 |');
+    expect(captions).toContain('| end | ');
   }, 60000);
 
   it('that fails before the first step says so, not "step 0"', async () => {

@@ -33,7 +33,8 @@ flowchart LR
 2. It makes the voice clips first (macOS `say`). It knows each clip's length, so each step stays on screen until its line is finished, plus a gap. This pause is narration pacing, not a test wait: checks still wait on the expected state.
 3. The caption bar shows the spoken line, with `Expected: …` under it.
 4. After filming, each actor's mp4 gets its own steps' voice, a soft subtitle track (`.srt` kept next to it) and a closing line. The closing line is built from `result.json`: the voice never says "passed" unless the film's own checks passed.
-5. It checks the narrated mp4 with `ffprobe`: video, audio and subtitle tracks are present, and the length is at least the video plus the closing line. A failed merge makes the film FAIL.
+5. It saves the captions twice: the `.srt` subtitle file and `<name>-narrated.captions.md`, a readable table (step number, time, spoken words, expected, source, result). The reviewer can point at a time ("at 00:12") or a step ("step 2"), and the agent reads that file to know what was on screen and why.
+6. It checks the narrated mp4 with `ffprobe`: video, audio and subtitle tracks are present, and the length is at least the video plus the closing line. A failed merge makes the film FAIL.
 
 The engine is `narrated-video/lib/film-engine.mjs`. A project keeps its own login and flows and passes them in: `filmFlow(flow, options, { chromium, getLoginStateFile, bannerButtons, defaultBaseUrl, baseUrlEnvName, settings })`.
 
@@ -52,4 +53,5 @@ The engine is `narrated-video/lib/film-engine.mjs`. A project keeps its own logi
 ## Checks
 
 - Unit and integration tests: `cd narrated-video && npm install && npx vitest run` (the integration test needs macOS `say` and `ffmpeg`).
+- The report links the narrated mp4 **and** its `.captions.md`. When the user quotes a time or a step, read the captions file first.
 - Before calling a narrated film done: play it, look at frames at the key moments, and listen to one step to make sure the voice matches the caption.

@@ -108,7 +108,7 @@ Act like human QA: navigate page, click the actual button, type into the actual 
 4. **The video proves the flow.** Screenshots are only for a UI check or a before / after state, and every screenshot has the checked area in a red box. A long flow: the video plus one before and one after screenshot, nothing per step.
 5. Login and any code or magic link stay outside the recording.
 6. The film's own checks decide: a failed film is FAIL, never re-cut. Look at the video (frames at the key moments) before you call it PASS: a headed film can differ from the rehearsal.
-7. **Narrated.** Every film is narrated (`narrated-video.md`): voice first, each step holds for its line, then video + voice + captions are merged into `<flow>-<actor>-<width>-narrated.mp4`. That narrated mp4 is the video in the report. A missing or failed narration is FAIL.
+7. **Narrated.** Every film is narrated (`narrated-video.md`): voice first, each step holds for its line, then video + voice + captions are merged into `<flow>-<actor>-<width>-narrated.mp4`. That narrated mp4 is the video in the report, with its `<name>-narrated.captions.md` (time, words, expected, source per step) linked next to it; when the user quotes a time or a step, read that file first. A missing or failed narration is FAIL.
 
 **No filming tool named** → screenshot at each key step: initial state, after input, after action, final/error state, each with the checked area marked. Save to `docs/verification/screenshots/<YYYY-MM-DD>-<slug>-<step>.png`.
 
@@ -159,7 +159,7 @@ HTTP 200
 
 ### Test 2: <name> — PASS
 Plan: 1. open /login → form shows 2. type email, click "Sign in" → dashboard shows
-Video: [login flow, narrated, 0:31](films/2026-08-28-login-user-1440-narrated.mp4)
+Video: [login flow, narrated, 0:31](films/2026-08-28-login-user-1440-narrated.mp4) · Captions: [time, words, expected, source](films/2026-08-28-login-user-1440-narrated.captions.md)
 Before / after (checked area in the red box): ![before](films/shots/01-user-before.png) ![after](films/shots/02-user-after.png)
 
 ## Summary
