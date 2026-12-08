@@ -46,7 +46,8 @@ flowchart TD
 2. Module doc missing → `/learning module <module>`, that module only. No `.learning/` at all → write `.learning/.gitignore` (`*`) first. Never `/learning onboard`, never full-repo scan, never `cat .learning/*` from this skill.
 3. Read the module doc `## Specs` index. Feature has a line → open only that spec. Never open other features' specs. Never backfill specs for untouched or legacy features.
 
-## Phase 2 — Interview (max 2 rounds, max 4 questions per round, AskUserQuestion)
+## Phase 2 — Interview (max 2 rounds, max 4 questions per round)
+- Questions go on the lavish plan page (CLAUDE.md flow, step 1). AskUserQuestion only for a single quick question.
 - Ask only what the module doc and current spec do not answer. Facts (code, files, tools) → look up, never ask.
 - Each question: likely answers as options, recommended first with "(Recommended)".
 - Cover: business rules · boundaries (min/max, rounding, empty, limits) · error and invalid cases · existing behaviour that must not change · FE: UI states (loading, empty, error, success).
@@ -64,7 +65,7 @@ flowchart TD
    | critical user flow | one Playwright e2e |
    | types, shape | static (`tsc --strict`, lint), no test |
 
-3. Example tables: work out every expected value by hand from the rule. Never from running or reading code. Money/rounding → show the arithmetic in `note`.
+3. Example tables: work out every expected value by hand from the rule. Never from running or reading code. Money/rounding → show the arithmetic in `note`. Order the rows so one flow proves as many rules as it can (one login, one walk); one account per flow, a second only for a role or ownership rule.
 4. Add/update the feature line in the module doc `## Specs` (`templates.md` §Index). Only other module-doc change allowed: new learnings. Run `learn.sh build` → zero `problem:` lines.
 5. Load `/lavish` (Skill tool) and follow its CLI guidance. Build the review sections per `templates.md` §Lavish, on the same page as the plan: verdict line first · interview Q&A with picked answers · rules and old behaviours to keep, with example tables · layer + one-line why · planned tests (rule, test name, layer, file) · out of scope · open questions and assumptions. Labels in words with a short name ("Rule 1 — fee rounds up"), never bare R1/B1.
 6. **STOP.** Wait for the user. Edits → apply to the spec .md (source of truth). Big edits → re-run /lavish. Explicit approval → set `status: APPROVED`. No test code before that. Lean flow: Irfan approving the plan page approves the spec too — no second page.
@@ -104,7 +105,7 @@ flowchart TD
    - Not installed → AskUserQuestion before install. No → manual: `cp <file> <scratchpad>/<name>.bak`. Apply 3-5 mutations one at a time (flip `>`/`>=`, `ceil`/`floor`, change a constant, remove a branch). Run tests after each, record killed/survived. Restore from backup, then `git diff --quiet <file>` proves restore.
    - Survivor → the user unlocks (tests and specs are locked) → new spec row, the user approves → test → red check → `lock` again.
 4. Final report (`templates.md` §Report): rule → test table, suite counts (quoted), lock verify output, mutation survivors. Screenshots attached as evidence only.
-5. Behaviour change on a running app → E2E evidence pass per `e2e-qa.md`.
+5. Behaviour change on a running app → E2E evidence pass per `e2e-qa.md`. A UI flow is filmed when the project names a filming tool (`e2e-qa.md` "Filmed flow": plan step + expected, rehearse, film once; screenshots only before / after, checked area in a red box).
 6. Update the module doc: `## Specs` line + new learnings. Tell the user: "run `bash ~/.claude/hooks/test-lock.sh unlock` when satisfied."
 
 ## Lite path (one-rule bugfix)

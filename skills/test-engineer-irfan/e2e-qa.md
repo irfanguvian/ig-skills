@@ -13,9 +13,9 @@ flowchart TD
     Q -->|No / edits| C
     Q -->|Yes| D{Backend or Frontend?}
     D -->|Backend| E[Run curl / newman]
-    D -->|Frontend| F[Real browser: click, type, submit]
+    D -->|Frontend| F[Plan step + expected, rehearse, then film once]
     E --> G[Evidence: curl cmd + request + response]
-    F --> H[Evidence: screenshot each key step]
+    F --> H[Evidence: video of the flow + before / after screenshots, checked area in a red box]
     G --> I[Report: docs/verification/YYYY-MM-DD-slug.md]
     H --> I
     I --> J[Verdict: PASS / FAIL per case]
@@ -99,7 +99,17 @@ Preference order (headed, real input events — project rules may name the Chrom
 2. **claude-in-chrome MCP tools** — fallback when axi cannot attach, errors, or a `click` changes nothing twice (fresh snapshot shows no change). Note per step which driver ran it.
 3. Both fail → BLOCKED (tooling). Headless never counts as visual evidence.
 
-Act like human QA: navigate page, click the actual button, type into the actual field, submit, observe. NOT just checking DOM exists. Screenshot at each key step: initial state, after input, after action, final/error state. Save to `docs/verification/screenshots/<YYYY-MM-DD>-<slug>-<step>.png`. Console errors during flow = finding, include in report.
+Act like human QA: navigate page, click the actual button, type into the actual field, submit, observe. NOT just checking DOM exists. Console errors during flow = finding, include in report.
+
+**Filmed flow (Irfan, 2 Dec 2026) — when the project rules name a filming tool** (the project's `CLAUDE.local.md` names the tool and its folder; read the tool's README first). The film is then the driver for the flow proof, and the list above is for looking around, debugging and design compare.
+1. **Plan before the camera.** Each approved case's `Steps:` and `Expect:` become the flow's plan rows (step + expected), written into the flow file before any browser opens. Selectors are read from the code first. No deciding or searching while it records.
+2. **Rehearse** with the tool's dry run (not recorded) until it passes. A rehearsal is never evidence.
+3. **Film once**, in a headed window. One flow file per case chain, one video per person in the flow. A film with dead air or a stuck wait is redone, not kept.
+4. **The video proves the flow.** Screenshots are only for a UI check or a before / after state, and every screenshot has the checked area in a red box. A long flow: the video plus one before and one after screenshot, nothing per step.
+5. Login and any code or magic link stay outside the recording.
+6. The film's own checks decide: a failed film is FAIL, never re-cut. Look at the video (frames at the key moments) before you call it PASS: a headed film can differ from the rehearsal.
+
+**No filming tool named** → screenshot at each key step: initial state, after input, after action, final/error state, each with the checked area marked. Save to `docs/verification/screenshots/<YYYY-MM-DD>-<slug>-<step>.png`.
 
 **Responsive + design match.** Every changed screen at the project's widths (project rules name them, e.g. desktop / tablet / mobile; none named → desktop + mobile), one screenshot per width. Design frame known (Figma) → render it to disk, compare per width, each delta (spacing, type, colour, radius, missing state) = finding with the screenshot pair. No frame → still check no horizontal scroll, no clipped or overlapping text.
 
@@ -108,7 +118,8 @@ Act like human QA: navigate page, click the actual button, type into the actual 
 - Setup data/login shortcuts only before step 1 and listed in `Needs first:`. The thing under test (e.g. login) always runs the real path.
 - Each step's result comes from a fresh snapshot/screenshot after the action, never from the action's return value.
 - Workaround needed → step = NOT PROVEN, not PASS. Retries stated with count. Never edit `Expect:` to match what happened.
-- Screenshot is evidence only when the file is a real image (> 200 bytes) and you looked at it.
+- Screenshot is evidence only when the file is a real image (> 200 bytes) and you looked at it. A video is evidence only when it plays, its length fits the plan, and you looked at frames from it.
+- A filmed flow uses no fixed sleeps: it waits on the expected state. A step that is not in the plan does not run.
 
 ### Mixed
 
@@ -146,8 +157,9 @@ HTTP 200
 **Expect:** 200 + token. **Result:** PASS.
 
 ### Test 2: <name> — PASS
-Steps: 1. open /login 2. type email 3. click "Sign in" 4. see dashboard
-Evidence: ![step1](screenshots/2026-08-28-login-1.png) ![step4](screenshots/2026-08-28-login-4.png)
+Plan: 1. open /login → form shows 2. type email, click "Sign in" → dashboard shows
+Video: [login flow, 0:12](films/2026-08-28-login-user-1440.mp4)
+Before / after (checked area in the red box): ![before](films/shots/01-user-before.png) ![after](films/shots/02-user-after.png)
 
 ## Summary
 | Test | Name | Type | Result |
@@ -161,7 +173,7 @@ Evidence: ![step1](screenshots/2026-08-28-login-1.png) ![step4](screenshots/2026
 ```
 
 Hard rules:
-- No evidence = case did not run. Never write PASS without captured response/screenshot.
+- No evidence = case did not run. Never write PASS without captured response, video or screenshot.
 - Nothing runs without approved plan. Executed set must match approved set exactly.
 - FAIL is a valid outcome — report it honestly, do not "fix" the test to green.
 - Result per case: PASS | FAIL | NOT PROVEN (needed a workaround) | BLOCKED (could not run).
@@ -169,4 +181,4 @@ Hard rules:
 
 ## Delegation
 
-Big suite (>10 cases) → split backend/frontend lanes: browser cases to parallel `lane-qa` subagents, API cases direct in main. **Max 3 subagents in parallel**; more lanes → run in batches. Each handover repeats: E2E only, evidence mandatory, cases scoped to the change, redact secrets, report format above, approved plan only (no scope creep), env+data rules (mutate data local only, staging read-only). Main thread merges into one report.
+Big suite (>10 cases) → split backend/frontend lanes: browser cases to parallel `lane-qa` subagents, API cases direct in main. **Max 3 subagents in parallel**; more lanes → run in batches. Each handover repeats: E2E only, evidence mandatory, filmed flow when the project names a filming tool (plan, rehearse, film once), cases scoped to the change, redact secrets, report format above, approved plan only (no scope creep), env+data rules (mutate data local only, staging read-only). Main thread merges into one report.

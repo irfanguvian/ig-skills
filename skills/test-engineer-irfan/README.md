@@ -16,7 +16,7 @@ AI agents are bad at testing their own code in a few known ways:
 - The agent writes "verified" with no command output behind it.
 - Coverage looks high, but the tests would still pass if the code was broken.
 
-This skill answers each one: expected values are worked out by hand in a spec, a fresh subagent writes the tests from the approved spec without reading the code, a hook locks the tests, and a mutation check proves the tests can fail.
+This skill answers each one: expected values are worked out by hand in a spec, the tests are written from the approved spec only, never from the code's output, a hook locks the tests, and a mutation check proves the tests can fail.
 
 ## How it works
 
@@ -31,7 +31,7 @@ flowchart TD
   S --> V
   V --> Q{User approves?}
   Q -->|changes| S
-  Q -->|yes| T[Fresh subagent writes tests from the spec only]
+  Q -->|yes| T[Main writes tests from the spec only]
   T --> R[Red check: new tests fail for the right reason]
   R --> K[test-lock.sh lock --check lint and types]
   K --> M[Agent writes the code. Tests stay locked]

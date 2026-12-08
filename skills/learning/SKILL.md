@@ -8,7 +8,7 @@ description: 'Per-project learning database in .learning/ — business process, 
 Project memory in `<repo>/.learning/`, local only (`.learning/.gitignore` = `*`). Never `git add` it or name it in commits.
 Helper CLI, use it: `bash ~/.claude/skills/learning/bin/learn.sh {find <terms>|build|status|onboard steps below}`.
 
-## Used only 3 times per task
+## When to use it
 1. **First run on a repo with no `.learning/`** → onboard (below).
 2. **Plan:** one `learn.sh find <terms>` (max 5 words). Read every `DEC` line it returns; open only the docs it names, max 3. A miss → fall back to Grep, never conclude absence.
 3. **Verdict:** save (below) automatically, then list the new facts under "Learned" in the report.
@@ -54,4 +54,4 @@ next: webhook retry backoff
 - Worktrees read and write the main checkout's `.learning/` (`learn.sh` resolves it). Never `mkdir .learning` in a worktree.
 - Code wins over a doc; fix the doc in the same session.
 - Module docs are rewritten in place. Only SESSIONS and DECISIONS grow.
-- Other commands (`query`, `module`, `migrate`, `vault`, `doctor`, `fix`, `stats`) still work; see `README.md` in this folder.
+- Other commands (`query`, `module`, `migrate`, `vault`, `doctor`, `fix`, `stats`): see `README.md` in this folder.

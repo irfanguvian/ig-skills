@@ -22,7 +22,7 @@ block() { echo "$MSG${1:+ ($1)}" >&2; exit 2; }
 # $1 = path relative to repo root. Patterns match at any depth (monorepos).
 is_locked() {
   case "/$1" in
-    *.spec.ts|*.spec.tsx|*.test.ts|*.test.tsx|*.e2e-spec.ts|*/e2e/*|*-snapshots/*|*/__snapshots__/*|*/.learning/specs/*) return 0 ;;
+    *.spec.ts|*.spec.tsx|*.test.ts|*.test.tsx|*.e2e-spec.ts|*/e2e/*|*-snapshots/*|*/__snapshots__/*|*/.learning/specs/*|*/tests/*.rs) return 0 ;;
   esac
   return 1
 }
@@ -168,7 +168,7 @@ guard() {
   in=$(cat)
   # jq missing or bad JSON: fail closed only for calls that name the lock, .claude, the record dir or a test file
   p=$(jq -r '[.tool_name // "", .cwd // "", .tool_input.file_path // ""] | @tsv' <<<"$in" 2>/dev/null) || {
-    case $in in *test-lock*|*.claude*|*.local/state*|*"$STATE"*|*.spec.ts*|*.test.ts*|*.e2e-spec.ts*|*e2e/*|*snapshots/*|*.learning/specs*) echo "test-lock: cannot read the hook input (jq missing or bad JSON). Install jq." >&2; exit 2 ;; esac
+    case $in in *test-lock*|*.claude*|*.local/state*|*"$STATE"*|*.spec.ts*|*.test.ts*|*.e2e-spec.ts*|*e2e/*|*snapshots/*|*.learning/specs*|*/tests/*.rs*) echo "test-lock: cannot read the hook input (jq missing or bad JSON). Install jq." >&2; exit 2 ;; esac
     exit 0
   }
   IFS=$'\t' read -r tool cwd f <<<"$p"
@@ -208,7 +208,7 @@ guard() {
       if [ -n "$w" ]; then cand=$cmd; else cand=$targets; fi
       [ -n "$cand" ] || exit 0
       # any .learning/specs write, whatever the --spec scope: text match cannot tell which spec a glob or folder hits
-      case $cand in *.spec.ts*|*.test.ts*|*.e2e-spec.ts*|*e2e/*|*snapshots/*|*.learning/specs*) block "writes a locked test file" ;; esac
+      case $cand in *.spec.ts*|*.test.ts*|*.e2e-spec.ts*|*e2e/*|*snapshots/*|*.learning/specs*|*/tests/*.rs*) block "writes a locked test file" ;; esac
       # a locked file named from another dir (e2e/login.ts as login.ts): match basenames from the lock
       jq -e --arg c "$cand" '[.files | keys[] | sub(".*/"; "")] | unique | any(. as $b | $c | contains($b))' "$root/$LOCK" >/dev/null 2>&1
       rc=$?
