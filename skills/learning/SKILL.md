@@ -6,11 +6,11 @@ description: 'Per-project learning database in .learning/ — business process, 
 # /learning
 
 Project memory in `<repo>/.learning/`, local only (`.learning/.gitignore` = `*`). Never `git add` it or name it in commits.
-Helper CLI, use it: `bash ~/.claude/skills/learning/bin/learn.sh {find <terms>|build|status|onboard steps below}`.
+Helper CLI, use it: `bash ~/.claude/skills/learning/bin/learn.sh {find <terms>|decide|build|status|onboard steps below}`.
 
 ## When to use it
 1. **First run on a repo with no `.learning/`** → onboard (below).
-2. **Plan:** one `learn.sh find <terms>` (max 5 words). Read every `DEC` line it returns; open only the docs it names, max 3. A miss → fall back to Grep, never conclude absence.
+2. **Plan:** one `learn.sh find <terms>` (max 5 words). Read every `DEC` line it returns; `-> changed by D-x` under it wins over the older line where they differ. "N equal matches shown" → search once more with a more exact word. Open only the docs it names, max 3. A miss → fall back to Grep, never conclude absence.
 3. **Verdict:** save (below) automatically, then list the new facts under "Learned" in the report.
 No hooks. No search per Grep. Do not reload this skill mid-task.
 
@@ -26,11 +26,18 @@ No hooks. No search per Grep. Do not reload this skill mid-task.
 ```
 
 ## find output
-`INDEX` rows, `DOC <path> (n hits)`, `DEC <line>` (decisions), `SES <header>`, `NODE` (graph). Prints nothing on no match. Terms under 5 chars match whole words; 5+ chars match word prefixes.
+`INDEX` rows, `DOC <path> (n hits)`, `DEC <line>` (decisions, cut at 320) with `DEC   -> changed by D-x …` under a changed one, `SES <header>`. Prints nothing on no match. Terms under 5 chars match whole words; 5+ chars match word prefixes.
 
 ## save — at the verdict
-1. Next ids: `grep -c '^## S-' .learning/SESSIONS.md`, `grep -c '^- D-' .learning/DECISIONS.md`.
-2. Prepend one block after `# Sessions` (same session id already on top → update it in place):
+1. Decisions first: one line per non-obvious choice, with the rejected option. The tool gives number and date; never write them by hand (parallel sessions took the same number):
+```
+bash ~/.claude/skills/learning/bin/learn.sh decide <<'EOF'
+[[billing]] refunds idempotent by Idempotency-Key; rejected: dedupe by amount+time (race)
+[[billing]] supersedes D-0012, D-0015 for partial refunds: key is order id + amount; rejected: one key per order
+EOF
+```
+   It changes an older decision → write `supersedes D-x` and which part, ids right after the word. `find` then shows the new line under the old one.
+2. Next session id = highest `## S-` number + 1. Prepend one block after `# Sessions` (same session id already on top → update it in place):
 ```
 ## S-0007 2026-08-23 add-refund-endpoint sid:a1b2c3d4
 verdict: shipped — refund POST live
@@ -38,10 +45,8 @@ work: refund service + controller [[billing]]; integration test
 decisions: D-0012
 next: webhook retry backoff
 ```
-3. One line per non-obvious choice in DECISIONS.md, with the rejected option:
-   `- D-0012 2026-08-23 [[billing]] refunds idempotent by Idempotency-Key; rejected: dedupe by amount+time (race)`
-4. A touched module changed behaviour, structure or contract → edit its doc in place. Nothing structural → touch nothing.
-5. `learn.sh build`. Parallel sessions share one DB: re-read before writing, never overwrite another session's block.
+3. A touched module changed behaviour, structure or contract → edit its doc in place. Nothing structural → touch nothing.
+4. `learn.sh build`. Parallel sessions share one DB: re-read before writing, never overwrite another session's block.
 
 ## onboard — first run only
 1. Read README / CLAUDE.md, find module boundaries. More than 12 → group by business domain.

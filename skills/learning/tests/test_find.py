@@ -79,15 +79,14 @@ class FindAndPreSearch(unittest.TestCase):
             self.skipTest("no python with graphify")
         # "cursor" seeds graphify on D-0001; its BFS drags in hub nodes (Billing, Jobs) that name no term
         graph = [l for l in self.learn("find", "zzqx", "cursor").splitlines() if l.startswith(("NODE", "EDGE"))]
-        self.assertTrue(graph)
-        self.assertTrue(all("cursor" in l.lower() for l in graph), graph)
+        self.assertEqual([], graph, "graph lines dropped 2026-12-20: never the only place of a right answer")
 
     def test_on_demand_find_prints_node_lines_but_no_edge_lines(self):
         if not (SKILL / "bin" / ".python").exists():
             self.skipTest("no python with graphify")
         # graphify answers "cursor" with NODE and EDGE lines that both name D-0001
         out = self.learn("find", "cursor").splitlines()
-        self.assertIn("NODE D-0001", "\n".join(out))
+        self.assertNotIn("NODE D-0001", "\n".join(out))
         self.assertEqual([], [l for l in out if l.startswith("EDGE")])
 
     def test_decision_and_session_lines_for_a_decision_term(self):

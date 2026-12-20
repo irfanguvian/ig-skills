@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # learn.sh — tiny CLI over a project's .learning/ database.
-#   learn.sh find [--brief] <terms...>   word hits: INDEX rows, DOC notes, DEC/SES lines, NODE lines. <= 16 lines; --brief (pre-search hook) <= 3 INDEX + 3 DOC.
+#   learn.sh find [--brief] <terms...>   word hits: INDEX rows, DOC notes, DEC/SES lines; a changed decision names the newer one. --brief (pre-search hook) <= 3 INDEX + 3 DOC.
+#   learn.sh decide ["[[module]] text"]  save decisions with the next free numbers, under the build lock. No text: one per stdin line.
 #   learn.sh build [dir]       rebuild INDEX.md + graph.json (contract) + graphify-out/graph.json (native)
 #   learn.sh migrate [dir]     build + backfill frontmatter contract on existing notes
 #   learn.sh vault export [--out DIR] [--graph PATH]   Obsidian vault from graph.json (default .learning/vault)
@@ -18,16 +19,95 @@ cmd="${1:-status}"; shift || true
 # -I on every inline python: the caller's cwd is untrusted, a repo json.py/graphify.py must not run
 CACHE="$HERE/.python"
 PY=""
+case "$cmd" in find|decide|stats|status) ;; *) # these four need no python: skip the slow import check
 if [ -f "$CACHE" ] && "$(cat "$CACHE")" -I -c 'import graphify' 2>/dev/null; then PY=$(cat "$CACHE"); else
   for c in python3 "$HOME"/.pyenv/versions/*/bin/python3 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
     command -v "$c" >/dev/null 2>&1 && "$c" -I -c 'import graphify' 2>/dev/null && { PY=$(command -v "$c"); echo "$PY" > "$CACHE"; break; }
   done
 fi
+esac
 PY="${PY:-python3}"
 # one writer per DB: main checkout + worktree sessions rebuild from post-edit at the same time
-locked() { if [ -x /usr/bin/lockf ] && [ -d "$1" ]; then /usr/bin/lockf -k -t 25 "$1/.build.lock" "${@:2}"; else "${@:2}"; fi; }
+LOCK=""; if [ -x /usr/bin/lockf ]; then LOCK="/usr/bin/lockf -k -t 25"; elif command -v flock >/dev/null 2>&1; then LOCK="flock -w 25"; fi
+locked() { if [ -n "$LOCK" ] && [ -d "$1" ]; then $LOCK "$1/.build.lock" "${@:2}"; else "${@:2}"; fi; }
+
+# the 5 best DECISIONS.md lines (newest first on a tie). Under each: the newer decisions that change it, from
+# "supersedes/replaces D-x" (max 60 chars, no .;,() between) or "superseded by D-y" on the line itself.
+# LC_ALL=C: in a UTF-8 locale one broken byte stops awk and hides every decision
+decisions() { [ -f "$L/DECISIONS.md" ] || return 0; LC_ALL=C awk -v terms="$TERMS" -v wb="$WB" -v end="$END" '
+  function num(x) { return substr(x, 3) + 0 }
+  function mark(r, i,  x, at_d) { # r = text after the word: every id in the first run of ids is changed by line i
+    if (!match(r, /(^|[^a-z])d-[0-9]+/)) return
+    at_d = RSTART + (substr(r, RSTART, 1) != "d")
+    if (at_d > 61 || substr(r, 1, at_d - 1) ~ /[.;,()]/) return
+    do {
+      x = substr(r, RSTART, RLENGTH); sub(/^.*d-/, "D-", x)
+      if (num(x) < num(ID[i])) newer[x] = newer[x] " " i
+      r = substr(r, RSTART + RLENGTH)
+    } while (match(r, /^ *(,|\/|\+|&|and)? *(and )?d-[0-9]+/))
+  }
+  function say(x) { # cut at 320 bytes, never inside a UTF-8 character
+    if (length(x) > 320) { x = substr(x, 1, 320); if (sub(/[\200-\277]+$/, "", x) || x ~ /[\300-\377]$/) sub(/[\300-\377]$/, "", x) }
+    print "DEC " x
+  }
+  function follow(i,  a, k, m) { # collect every later line that changes line i, through the whole chain
+    m = split(newer[ID[i]] " " later[i], a, " ")
+    for (k = 1; k <= m; k++) if (!(a[k] in chain)) { chain[a[k]]; follow(a[k]) }
+  }
+  BEGIN { t = split(tolower(terms), T, " "); for (k = 1; k <= t; k++) R[k] = "(^|" wb ")" T[k] (length(T[k]) >= 5 ? "" : end "(" wb "|$)") }
+  /^- D-[0-9]+ / {
+    L[++n] = $0; ID[n] = $2; at[$2] = at[$2] " " n; l = tolower($0)
+    for (k = 1; k <= t; k++) if (l ~ R[k]) S[n]++
+    if (S[n] > best) { best = S[n]; ties = 0 }
+    if (S[n] == best) ties++
+    for (r = l; match(r, /(supersed(es?|ing)|replac(es|ing)|overrid(es|ing)|revers(es|ing)|correct(s|ing|ion to)|amend(s|ing)|narrow(s|ing))[^a-z]/);) { r = substr(r, RSTART + RLENGTH); mark(r, n) }
+    for (r = l; match(r, /(superseded|replaced|overridden|reversed|corrected) (by|in) d-[0-9]+/);) {
+      x = substr(r, RSTART, RLENGTH); sub(/^.* d-/, "D-", x); r = substr(r, RSTART + RLENGTH)
+      if (num(x) > num(ID[n])) by[n] = by[n] " " x
+    }
+  }
+  END {
+    if (!best) exit
+    for (i in by) { c = split(by[i], a, " "); for (k = 1; k <= c; k++) later[i] = later[i] at[a[k]] }
+    for (p = 1; p <= 5; p++) {
+      top = 0; for (i = n; i > 0; i--) if (S[i] > 0 && !(i in pick) && (!top || S[i] > S[top])) top = i
+      if (top) { pick[top]; P[p] = top }
+    }
+    for (p = 1; p in P; p++) {
+      i = P[p]; say(L[i]); shown[i]
+      split("", chain); chain[i]; follow(i); delete chain[i]
+      c = 0; for (k = n; k > 0; k--) if (k in chain) c++
+      old = ""; for (k = 1; k <= n && c > 3; k++) if (k in chain) { old = old (old ? ", " : "") ID[k]; delete chain[k]; c-- }
+      if (old) say("  -> also changed by " old)
+      for (k = 1; k <= n; k++) if (k in chain) {
+        if (k in shown) say("  -> changed by " ID[k] " (shown above)")
+        else if (k in pick) say("  -> changed by " ID[k] " (shown below)")
+        else { say("  -> changed by " substr(L[k], 3)); shown[k] }
+      }
+    }
+    if (ties > 5) say("5 of " ties " equal matches shown, add a word")
+  }' "$L/DECISIONS.md" || echo "DEC search failed, read $L/DECISIONS.md"; }
 
 case "$cmd" in
+  decide)
+    F="$L/DECISIONS.md"
+    [ -f "$F" ] || { echo "no $F, nothing saved" >&2; exit 1; }
+    [ -n "$LOCK" ] || { echo "no lockf or flock on this machine, nothing saved" >&2; exit 1; }
+    if [ $# -gt 0 ]; then TEXT="$*"; elif [ -t 0 ]; then TEXT=""; else TEXT=$(cat); fi
+    printf '%s' "$TEXT" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || { echo "text is not valid UTF-8, nothing saved" >&2; exit 1; }
+    # a pasted "- D-0012 2026-01-01 " head is dropped: the number and the date are given here
+    TEXT=$(printf '%s\n' "$TEXT" | sed -E 's/^- +(D-[0-9]+ +)?([0-9]{4}-[0-9]{2}-[0-9]{2} +)?//' | grep -v '^[[:space:]]*$')
+    if [ -z "$TEXT" ] || printf '%s\n' "$TEXT" | grep -qvE '^\[\[[^]]+\]\] +[^[:space:]]'; then
+      echo "every line must start with [[module]] and a text, nothing saved" >&2; exit 1
+    fi
+    locked "$L" bash -c '
+      n=$(awk "/^- D-[0-9]+ /{ v = substr(\$2, 3) + 0; if (v > m) m = v } END { print m + 0 }" "$1") || exit 1
+      out=$(printf "%s\n" "$2" | awk -v n="$n" -v d="$(date +%F)" "{ printf \"- D-%04d %s %s\\n\", n + NR, d, \$0 }")
+      [ -z "$(tail -c1 "$1")" ] || out=$(printf "\n%s" "$out")
+      printf "%s\n" "$out" >> "$1" && printf "%s\n" "$out" | grep .' _ "$F" "$TEXT"
+    RC=$?; [ $RC -eq 0 ] || echo "could not lock or write $F (exit $RC), nothing saved" >&2
+    exit $RC
+    ;;
   build)
     locked "${1:-$L}" "$PY" "$HERE/learn-build.py" "${1:-$L}"
     ;;
@@ -223,7 +303,7 @@ PYEOF
       { l = tolower($0); for (i = 1; i <= n; i++) if (l ~ R[i]) hit[i] = 1 }
       !block { flush() }
       END { flush() }'; }
-    # --brief: 3 INDEX rows cut 200, 3 DOC lines (min 1 term); DEC/SES/graph never computed
+    # --brief: 3 INDEX rows cut 200, 3 DOC lines (min 1 term); DEC/SES never computed
     NI=5; ND=4; IC=""
     [ -z "$BRIEF" ] || { NI=3; ND=3; IC=200; }
     OUT=$(
@@ -234,12 +314,8 @@ PYEOF
       done | grep -vE '/(INDEX|SESSIONS|DECISIONS)\.md$' | sort | uniq -c | sort -rn | head -$ND | awk -v L="$L/" '{sub(L,"",$2); print "DOC " $2 " (" $1 " hits)"}'
       [ -n "$BRIEF" ] && exit 0
       # SESSIONS/DECISIONS match nearly any term: name the best lines, not the file
-      grep '^- D-' "$L/DECISIONS.md" 2>/dev/null | rank | sort -k1,1nr -k2,2nr | head -3 | cut -f3- | cut -c1-200 | sed 's/^/DEC /'
+      decisions
       cat "$L/SESSIONS.md" 2>/dev/null | rank block | sort -k1,1nr -k2,2n | head -2 | cut -f3- | sed 's/^## /SES /'
-      if [ -f "$L/graphify-out/graph.json" ]; then
-        # graphify returns the same top nodes for any query: keep only NODE lines naming a term (EDGE lines: bytes, rarely followed)
-        "$PY" -I -m graphify query "$TERMS" --graph "$L/graphify-out/graph.json" --budget "${LEARN_BUDGET:-3000}" 2>/dev/null | grep -iE "(^|$WB)($(printf '%s' "${TERMS% }" | tr ' ' '|'))$END($WB|\$)" | grep -E '^NODE' | head -2
-      fi
     )
     [ -z "$OUT" ] || printf '%s\n' "$OUT"
     # on-demand lookups only; the pre-search hook logs its own
@@ -277,7 +353,7 @@ PYEOF
       ($ts | map(select(any(.[]; .ev=="pre-search") and all(.[]; .ev!="find-call")))) as $nofc |
       pct($ph|length; $pr|length) as $rate |
       ([(if ($pr|length) >= 10 and $rate < 20 then "LOW real hit rate (\($rate)%) — DB stale or terms mismatch, rebuild INDEX or enrich notes" else empty end),
-        (if ($ts|length) >= 5 and ($fc|length) == 0 then "LOW on-demand — 0 learn.sh find calls across \($ts|length) sessions" else empty end)]) as $low |
+        (if ($ts|length) >= 5 and ($f|length) == 0 then "LOW on-demand — 0 learn.sh find calls across \($ts|length) sessions" else empty end)]) as $low |
       "window: last \($days)d\(if $here != "" then "  project: \($here)" else "" end)  events: \($e|length)",
       "session-start: \($ss|length) fires, \($ss|kb) KB injected",
       "auto-inject: \($p|length) lookups, \($ph|length) real hits of \($pr|length) rated (\($rate)%), \($pd|length) dup skipped (\($pd|map({bytes:.saved})|kb) KB saved), \($p|kb) KB injected, \($p|map(select(.root|not))|length) legacy unrated",
@@ -300,6 +376,6 @@ PYEOF
     [ -f .claude/settings.local.json ] && grep -q learning- .claude/settings.local.json && echo "hooks: installed (.claude/settings.local.json)" || echo "hooks: NOT installed — learn.sh hooks install"
     ;;
   *)
-    echo "usage: learn.sh {find <terms>|build [dir]|migrate [dir]|vault export [--out DIR]|hooks install|uninstall|status|doctor [--fix]|fix|stats [days] [--here]|status}"; exit 1;;
+    echo "usage: learn.sh {find <terms>|decide <text>|build [dir]|migrate [dir]|vault export [--out DIR]|hooks install|uninstall|status|doctor [--fix]|fix|stats [days] [--here]|status}"; exit 1;;
 esac
 exit 0

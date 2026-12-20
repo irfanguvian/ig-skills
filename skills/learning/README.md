@@ -75,10 +75,10 @@ Each hook appends one JSON line per event to `~/.claude/learning-metrics.jsonl`.
 - Claude Code, for the skill and the hooks.
 - Fixed paths: the hooks call `~/.claude/skills/learning/bin/learn.sh`, and `hooks install` registers the hook scripts at `~/.claude/hooks/`.
 - macOS bits, with fallbacks:
-  - `/usr/bin/lockf` serialises `build` and `migrate` (one writer per database). Without it, builds run unlocked.
+  - `/usr/bin/lockf` serialises `build`, `migrate` and `decide` (one writer per database). Without it, `flock` is used. With neither, builds run unlocked and `decide` refuses to save.
   - `stats` uses BSD `date -v`, and falls back to GNU `date -d`.
   - `doctor` warns about another user's `/Users/<name>/` path in `.claude/settings*.json`. That check only knows the macOS home layout.
-- Optional: the `graphify` Python package. With it, `build` writes a richer `graphify-out/graph.json` plus `graph.html`, and `find` adds `NODE` lines. Without it, `build` still writes a plain graph file and `find` skips them. `learn.sh` looks for a `python3` that can `import graphify` (on `PATH`, in `~/.pyenv/versions/*`, `/opt/homebrew/bin`, `/usr/local/bin`) and caches the path in `bin/.python` (gitignored). Inline Python runs with `-I` (isolated mode), so graphify must sit in that interpreter's main `site-packages`: a `pip install --user` copy or a `PYTHONPATH` entry is not seen.
+- Optional: the `graphify` Python package. With it, `build` writes a richer `graphify-out/graph.json` plus `graph.html`. Without it, `build` still writes a plain graph file. `find` does not use the graph. `learn.sh` looks for a `python3` that can `import graphify` (on `PATH`, in `~/.pyenv/versions/*`, `/opt/homebrew/bin`, `/usr/local/bin`) and caches the path in `bin/.python` (gitignored). Inline Python runs with `-I` (isolated mode), so graphify must sit in that interpreter's main `site-packages`: a `pip install --user` copy or a `PYTHONPATH` entry is not seen.
 - Optional: the `caveman` style (notes are written in a terse "caveman ultra" style) and an explore-type subagent for onboarding (`caveman:cavecrew-investigator` or `Explore`). Any read-only subagent works.
 
 ## Install
@@ -138,7 +138,6 @@ Manual steps. There is no install script.
 Environment variables (all optional):
 
 - `LEARNING_DIR`: use this database folder instead of `<main checkout>/.learning`.
-- `LEARN_BUDGET`: token budget for the graphify query in `find` (default `3000`).
 - `LEARNING_HOOKS_DIR`: where `doctor` finds the canonical hook scripts. Tests use it; you should not need it.
 - `TB_PHASE`, `TB_LAST_TASK`: set by an external task runner ("board run"). They change the session-start text and limit the stop hook to the last task of a run. Ignore them if you do not use such a runner.
 - `TMPDIR`: base for `learning-<uid>/`, a private (mode 700) folder that holds the per-session dedupe and stop-counter files.
@@ -164,7 +163,8 @@ In Claude Code:
 The helper CLI behind it (run from inside the project):
 
 ```sh
-bash ~/.claude/skills/learning/bin/learn.sh find billing refund     # <= 16 lines: INDEX, DOC, DEC, SES, NODE
+bash ~/.claude/skills/learning/bin/learn.sh find billing refund     # INDEX, DOC, DEC, SES lines
+bash ~/.claude/skills/learning/bin/learn.sh decide '[[billing]] text; rejected: other way'   # next free number, safe in parallel
 bash ~/.claude/skills/learning/bin/learn.sh build                   # rebuild INDEX.md + graphs, print problems
 bash ~/.claude/skills/learning/bin/learn.sh migrate                 # build + fill missing frontmatter
 bash ~/.claude/skills/learning/bin/learn.sh vault export --out ~/vaults/myapp
@@ -176,17 +176,28 @@ bash ~/.claude/skills/learning/bin/learn.sh status                  # note count
 ```
 
 `find` keeps up to 5 words longer than 2 characters, drops common English words, and matches them as plain text.
+It shows the 5 best decisions (newest first on a tie, 320 bytes each) and says how many equal matches it left out.
+A decision that a later one changes gets that later one right under it:
+
+```text
+DEC - D-0012 2026-01-01 [[files]] cleaner runs hourly, deletes files after 10 minutes
+DEC   -> changed by D-0031 2026-02-01 [[files]] cleaner runs once a day, supersedes the hourly run of D-0012
+```
+
+The link comes from the text itself: `supersedes`, `replaces`, `overrides`, `reverses`, `corrects`, `amends` or `narrows`, then the older number within 60 characters and with no `. ; , ( )` between. `superseded by D-0031` on the old line works too. The old line stays, because most changes touch only a part of it.
+`decide` takes its text as an argument, or one decision per line on stdin. Use stdin with a quoted heredoc (`<<'EOF'`) when the text has backticks. Broken UTF-8, a missing `[[module]]` or a busy lock saves nothing and exits with an error.
 `SKILL.md` has the note templates, the frontmatter contract and the onboarding and save steps.
 
 ## Tests
 
 ```sh
 python3 -m unittest discover -s ~/code/ig-skills/skills/learning/tests
-# Ran 56 tests ... OK
+# Ran 95 tests ... OK
 ```
 
-Standard library `unittest`, about 15 seconds. The tests point `HOME`, `TMPDIR`, `LEARNING_DIR` and `LEARNING_HOOKS_DIR` at temp folders, so they never write your real metrics file or hook scripts.
-They cover: build and vault export (forward links, orphans, cycles, byte-identical re-runs, migrate), `find` output and ranking, the pre-search filter and dedupe, `stats --here`, `doctor` and `fix`, the stop hook's write counting, a planted `json.py`/`graphify.py` in the working folder that must not run, and the private temp folder.
+Standard library `unittest`, about 25 seconds. The tests point `HOME`, `TMPDIR`, `LEARNING_DIR` and `LEARNING_HOOKS_DIR` at temp folders, so they never write your real metrics file or hook scripts.
+They cover: build and vault export (forward links, orphans, cycles, byte-identical re-runs, migrate), `find` output and ranking, changed decisions, `decide` with parallel writers, the pre-search filter and dedupe, `stats --here`, `doctor` and `fix`, the stop hook's write counting, a planted `json.py`/`graphify.py` in the working folder that must not run, and the private temp folder.
+`tests/score_find.py LIST.tsv` scores `find` on your own project: real searches with the ids that must show up. Keep the list in `.learning/`, it is project data.
 They were run with graphify installed. A run without graphify was not checked.
 
 ## Limits and known gaps
