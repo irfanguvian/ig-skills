@@ -1,17 +1,17 @@
 ---
 name: test-engineer-irfan
-description: Spec-first tests for a behaviour change - spec in .learning/specs approved on the plan page, tests from it, red check, hash lock, build, mutation check. Lite path for one-rule bugs. E2E QA with evidence. Trigger /test-engineer-irfan, "qa this", "test this doc", "e2e test my changes", "full path".
+description: Spec-first tests for a behaviour change - spec in .learning/specs approved on the plan page, tests from it, red check, build, old-tests check, mutation check. Lite path for one-rule bugs. E2E QA with evidence. Trigger /test-engineer-irfan, "qa this", "test this doc", "e2e test my changes", "full path".
 trigger: /test-engineer-irfan
 ---
 
 # test-engineer-irfan
 
-Spec owns expected values. Tests come first, then get locked. Verdict comes from command output only.
+Spec owns expected values. Tests come first. Old tests stay as they are. Verdict comes from command output only.
 
 ## Why
 - Tests made from code copy the code's bugs. Spec owns expected values, never the implementation.
 - Tests written before the code give more correct code.
-- Agents edit, skip, or weaken tests to get green. So tests are locked by a hook, not by a promise.
+- An old test changed to get green hides a bug. So the run ends with a check that lists every old test that changed; each one needs the user's yes.
 - Agent "verified ✓" notes and screenshots are evidence, not the verdict. Pass/fail only from real command output.
 - Test strength = mutation (break the code on purpose: do tests fail?), not coverage %.
 
@@ -33,12 +33,12 @@ flowchart TD
     Q -->|edits| S
     Q -->|yes: status APPROVED| T[4 Tests from spec only]
     T --> R[5 Red check]
-    R --> K["6 test-lock.sh lock --check"]
+    R --> K[6 Lint and types on the new tests]
     K --> M[7 Implement]
-    M --> X[8 Verify: suite + lock verify + mutation]
-    X -->|survivor| U[User unlocks, new spec row]
+    M --> X[8 Verify: suite + old-tests check + mutation]
+    X -->|survivor| U[New spec row, user approves, new test file]
     U --> T
-    X -->|clean| D[Report. User runs unlock]
+    X -->|clean| D[Report quotes the old-tests check]
 ```
 
 ## Phase 1 — Context (lazy)
@@ -68,7 +68,7 @@ flowchart TD
 3. Example tables: work out every expected value by hand from the rule. Never from running or reading code. Money/rounding → show the arithmetic in `note`. Order the rows so one flow proves as many rules as it can (one login, one walk); one account per flow, a second only for a role or ownership rule.
 4. Add/update the feature line in the module doc `## Specs` (`templates.md` §Index). Only other module-doc change allowed: new learnings. Run `learn.sh build` → zero `problem:` lines.
 5. Load `/lavish` (Skill tool) and follow its CLI guidance. Build the review sections per `templates.md` §Lavish, on the same page as the plan: verdict line first · interview Q&A with picked answers · rules and old behaviours to keep, with example tables · layer + one-line why · planned tests (rule, test name, layer, file) · out of scope · open questions and assumptions. Labels in words with a short name ("Rule 1 — fee rounds up"), never bare R1/B1.
-6. **STOP.** Wait for the user. Edits → apply to the spec .md (source of truth). Big edits → re-run /lavish. Explicit approval → set `status: APPROVED`. No test code before that. Lean flow: Irfan approving the plan page approves the spec too — no second page.
+6. **STOP.** Wait for the user. Edits → apply to the spec .md (source of truth). Big edits → re-run /lavish. Explicit approval → set `status: APPROVED`, then `shasum -a 256 <absolute path of the spec> > <scratchpad>/spec-<slug>.sha256` (a spec row approved later → run it again). No test code before that. Lean flow: Irfan approving the plan page approves the spec too — no second page.
 
 ## Phase 4 — Tests from spec only
 - Main writes the tests from the APPROVED spec (lean flow, Irfan 2026-11-01). Expected values come only from the spec rows, never from reading or running the implementation. On Risky work the fresh `lane-reviewer` checks the tests against the spec.
@@ -86,39 +86,40 @@ flowchart TD
 - R test already passes → rule may already hold or test is weak. Tell the user, do not go on silently.
 - Report `templates.md` §Red. Fix only setup (imports, fixtures, config). Never touch expected values or assertions.
 
-## Phase 6 — Lock
-1. From repo root: `bash ~/.claude/hooks/test-lock.sh lock --check "<eslint on new test files> && <typecheck>" --spec <this ticket's spec file>`. Hashes test files, snapshot baselines and the `--spec` file(s) (repeat `--spec` for more than one) into `.claude/test-lock.json` (local only, added to `.git/info/exclude`). Check fails → lock NOT written: fix lint/types, lock again. Project queues heavy commands (e.g. `jobq`)? Use it inside the check: `--check "jobq npx eslint <files> && jobq npx tsc --noEmit -p <tsconfig>"`. Heavy check → run the lock call with the Bash tool's `run_in_background` (tool timeout kills long runs). Never lock without `--check`. Always pass `--spec`: without it every `.learning/specs` file is locked, so another ticket's spec edit fails your `verify`.
-2. While locked, the PreToolUse hook blocks: Edit/Write on locked files, `test-lock.sh unlock`, any touch of the lock file or script, snapshot updates (`-u`, `--update`, `--update-snapshots`, `--updateSnapshot`).
-3. `lock` refuses when a lock already exists. Only the user runs `unlock`, from their own terminal.
-4. Orchestrator: check that the `locked: N files (specs: ...)` line names this ticket's spec. Wrong or missing spec → the user unlocks, lock again.
+## Phase 6 — Lint and types on the new tests
+1. From repo root, once: `<eslint on new test files> && <typecheck>`. Project queues heavy commands (e.g. `jobq`)? Use it: `jobq npx eslint <files> && jobq npx tsc --noEmit -p <tsconfig>`. Heavy check → the Bash tool's `run_in_background`.
+2. Fix until clean. Fix only lint and types here, never expected values or assertions.
+3. From here the new tests may get stronger (one more case, a tighter matcher), never weaker. A new rule → a new approved spec row, then its test.
 
 ## Phase 7 — Implement
-- Tests stay locked. A test looks wrong → STOP, tell the user which rule, in words ("Rule 3 — fee rounds up"), and why. Never work around it: no sed on tests, no skip, no new looser test, no snapshot update.
+- A test looks wrong → STOP, tell the user which rule, in words ("Rule 3 — fee rounds up"), and why. Never work around it: no loosened assertion, no skip, no new looser test, no snapshot update.
 - Work bigger than one bounded session → split by rule, one rule group per session. Ask the user before the split; name each group in words.
 - Pre-existing test fails → bug in the change. Fix the code, never edit the old test.
 
 ## Phase 8 — Verify (command output only, nothing self-reported)
 1. Run the full relevant suite for the touched module: unit + integration + e2e. Quote exact pass/fail counts from runner output. No output = did not run.
-2. `bash ~/.claude/hooks/test-lock.sh verify`. Any changed/added/removed file → run FAILS.
+2. From the repo: `bash ~/.claude/skills/irfan-gates/bin/old-tests-changed.sh <start snapshot>` (the start snapshot taken before the first edit, `irfan-gates` "Fresh review"). It lists old test files changed or removed since the start. Exit 0 → quote the `ok:` line. A listed file → the run FAILS unless the user said yes to that change. Exit 2 → not checked: say so. Then `shasum -a 256 -c <scratchpad>/spec-<slug>.sha256`: the approved spec changed with no yes from the user → the run FAILS.
 3. Mutation check, critical modules only (payment, auth, money):
    - Stryker installed (`npx stryker --version`) → run scoped: `npx stryker run --mutate <touched files>`.
    - Not installed → AskUserQuestion before install. No → manual: `cp <file> <scratchpad>/<name>.bak`. Apply 3-5 mutations one at a time (flip `>`/`>=`, `ceil`/`floor`, change a constant, remove a branch). Run tests after each, record killed/survived. Restore from backup, then `git diff --quiet <file>` proves restore.
-   - Survivor → the user unlocks (tests and specs are locked) → new spec row, the user approves → test → red check → `lock` again.
-4. Final report (`templates.md` §Report): rule → test table, suite counts (quoted), lock verify output, mutation survivors. Screenshots attached as evidence only.
+   - Survivor → new spec row, the user approves → its test → red check.
+4. Final report (`templates.md` §Report): rule → test table, suite counts (quoted), the old-tests check output, mutation survivors. Screenshots attached as evidence only.
 5. Behaviour change on a running app → E2E evidence pass per `e2e-qa.md`. A UI flow is filmed when the project names a filming tool (`e2e-qa.md` "Filmed flow": plan step + expected + why + source, rehearse, film once, narrated per `narrated-video.md`; screenshots only before / after, checked area in a red box).
-6. Update the module doc: `## Specs` line + new learnings. Tell the user: "run `bash ~/.claude/hooks/test-lock.sh unlock` when satisfied."
+6. Update the module doc: `## Specs` line + new learnings.
 
 ## Lite path (one-rule bugfix)
 1. Phase 1 context, same lazy rules. Skip the interview.
 2. Add 1-3 rows to `.learning/specs/<module>/<module>-bugs.md` (create from `templates.md` §Bugs). Expected values by hand. `status: DRAFT` per row.
-3. Short /lavish: Verdict line + the bug rows + reproduction test plan only. STOP for approval → rows `status: APPROVED`. Rows already on an approved plan page count.
+3. Short /lavish: Verdict line + the bug rows + reproduction test plan only. STOP for approval → rows `status: APPROVED`, then the spec hash (Phase 3 step 6). Rows already on an approved plan page count.
 4. Write a failing reproduction test (`BUG<n>: ...`). Red check: fails for the right reason.
-5. `lock --check "..." --spec .learning/specs/<module>/<module>-bugs.md` (Phase 6) → fix → Phase 8 steps 1-2 only.
+5. Phase 6 (lint and types) → fix → Phase 8 steps 1-2.
 
 ## Hard rules
 - Expected values come from the spec, worked by hand. Never from running or reading code.
-- Never edit, skip, or weaken tests while `.claude/test-lock.json` exists. Stop and report.
+- Never edit, skip, or weaken a test to get green. A new test may get stronger, never weaker.
+- An old test looks wrong because the contract changed → stop and ask the user first. That is a product decision.
 - Pass/fail claims quote command output. "verified" notes and screenshots are not proof.
-- Never run `test-lock.sh unlock`. Never update snapshot baselines.
+- The main session runs the old-tests check and quotes its output. A helper that needs an old test changed reports to the main session.
+- Never update snapshot baselines.
 - Specs on demand only: never preload, never read all, never backfill.
 - Subagents: keep parallel lanes few (for example max 4). Every handover repeats these hard rules + the project's security and performance rules.

@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
-# test-lock.sh — hash-lock tests so agents cannot change them during implementation.
-#   lock    write <repo>/.claude/test-lock.json: sha256 of tests, snapshot baselines, .learning/specs,
-#           plus a copy (the record) at $STATE/<sha256 of repo root>.json so a deleted lock shows up
+# test-lock.sh — seal tests during implementation. The agent may open the seal, but every opening is logged
+# and finish compares with the first lock of the run, so a change to an old test cannot be hidden.
+#   lock    write <repo>/.claude/test-lock.json: sha256 of tests, snapshot baselines, .learning/specs, plus the
+#           record $STATE/<sha256 of repo root>.json (a deleted lock shows up) and, if none, the baseline <same>.base.json
 #           --check "<cmd>": run <cmd> (bash -c, repo root) first; non-zero = lock NOT written
 #           --spec <file> (repeatable): lock only these .learning/specs files, not all of them (lock "specs")
-#   verify  recompute, print changed/added/removed, exit 1 if any. Fails closed: no record, lock
-#           missing or different from its record, empty or corrupt lock = exit 1
-#   unlock  delete the lock and its record. The user only, own terminal (guard blocks it for Claude)
-#   guard   PreToolUse hook. stdin = hook JSON. exit 2 = block the tool call
+#   verify  recompute vs the lock: changed/removed = exit 1, added only = exit 0. Fails closed: no record,
+#           lock missing or different from its record, empty or corrupt lock = exit 1
+#   unlock --reason "<why>"     open the seal to change a test: delete lock and record, keep the baseline, log it
+#   finish [--reason "<why>"]   end the run: compare with the baseline; a changed or removed test needs --reason.
+#                               Deletes lock, record and baseline, logs it
+#   log     this repo's openings from $STATE/openings.log, oldest first
+#   guard   PreToolUse hook. stdin = hook JSON. exit 2 = block the tool call. Helpers cannot unlock or finish
 # Needs: git, jq, shasum, cmp. Bash 3.2 safe. STATE = ${XDG_STATE_HOME:-$HOME/.local/state}/test-lock
 
 LOCK=.claude/test-lock.json
-MSG="Tests are locked. If a test looks wrong, stop and tell the user."
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/test-lock
-# Bash verbs that write, move or delete files (guard only; text match, not a parser)
-WV='(^|[^[:alnum:]_.-])(rm|rmdir|mv|cp|ln|unlink|truncate|dd|install|touch|chmod|shred|rsync|patch)([^[:alnum:]_.-]|$)|sed[^;&|]*[[:space:]]-[[:alnum:]]*i|perl[^;&|]*[[:space:]]-[[:alnum:]]*i|git[^;&|]*[[:space:]](clean|checkout|restore|stash|reset|mv|rm)([[:space:]]|$)|-delete'
+LOGF=$STATE/openings.log
+SEALED='This file is in the test lock. New test: write a new file. It must change: test-lock.sh unlock --reason "<why>", change it, lock again. An old test looks wrong: stop and ask the user.'
+NO_DIFF='{"removed":[],"added":[],"changed":[]}'
 
 die() { echo "test-lock: $*" >&2; exit 1; }
-block() { echo "$MSG${1:+ ($1)}" >&2; exit 2; }
+block() { echo "test-lock: $*" >&2; exit 2; }
 
 # $1 = path relative to repo root. Patterns match at any depth (monorepos).
 is_locked() {
@@ -61,11 +65,52 @@ spec_path() {
   echo ".learning/specs${d#"$base"}/${f##*/}"
 }
 
+# $1 = a lock file (lock, record or baseline). 0 = "files" is a non-empty object
+files_ok() { jq -e '.files | type == "object" and length > 0' "$1" >/dev/null 2>&1; }
+# no "specs" key = lock from an older test-lock = all specs
+specs_ok() {
+  jq -e 'if has("specs") then .specs else "all" end
+    | . == "all" or (type == "array" and length > 0 and all(.[]; type == "string" and startswith(".learning/specs/")
+      and endswith(".md") and (test("\n|(^|/)\\.\\.?(/|$)") | not)))' "$1" >/dev/null 2>&1
+}
 # 0 = every listed spec got a hash (to_json drops lines shasum escaped, or a file it could not read)
-specs_hashed() { jq -e '(.specs // "all") == "all" or ((.specs - (.files | keys)) | length == 0)' "$lockf" >/dev/null 2>&1; }
-specs_label() { jq -r '"specs: " + (if (.specs // "all") == "all" then "all" else .specs | join(", ") end)' "$lockf"; }
+specs_hashed() { jq -e '(.specs // "all") == "all" or ((.specs - (.files | keys)) | length == 0)' "$1" >/dev/null 2>&1; }
+specs_label() { jq -r '"specs: " + (if (.specs // "all") == "all" then "all" else .specs | join(", ") end)' "$1"; }
 
 to_json() { jq -Rn '[inputs | capture("^(?<h>[0-9a-f]{64})  (?<p>.+)$") | {(.p): .h}] | add // {}'; }
+
+# $1 = a readable lock file. Prints {"removed":[..],"added":[..],"changed":[..]}: files now vs that lock, in its spec scope.
+diff_json() {
+  local scope
+  scope=$(jq -r 'if has("specs") and .specs != "all" then .specs[] else "all" end' "$1") || return 1
+  jq -cn --slurpfile old "$1" --slurpfile new <(hashes "$scope" | to_json) '
+    $old[0].files as $o | $new[0] as $n
+    | {removed: [$o | keys[] | select($n[.] == null)],
+       added: [$n | keys[] | select($o[.] == null)],
+       changed: [$o | keys[] | select($n[.] != null and $n[.] != $o[.])]}'
+}
+
+# --reason "<why>" -> $reason with outer spaces trimmed; reason_ok = 10+ characters
+read_reason() {
+  reason=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reason) reason=${2:-}; shift; [ $# -gt 0 ] && shift ;;
+      *) die "unknown arg: $1" ;;
+    esac
+  done
+  reason=${reason#"${reason%%[![:space:]]*}"}
+  reason=${reason%"${reason##*[![:space:]]}"}
+}
+reason_ok() { [ ${#reason} -ge 10 ]; }
+
+# $1 = unlock|finish, $2 = clean (true|false), $3 = diff_json object. Appends one JSON line; jq escapes the reason.
+log_line() {
+  mkdir -p "$STATE" && chmod 700 "$STATE" &&
+    jq -cn --arg at "$(date -u +%FT%TZ)" --arg repo "$top" --arg a "$1" --arg r "$reason" --argjson c "$2" --argjson d "$3" \
+      '{at: $at, repo: $repo, action: $a, reason: $r, clean: $c, changed: $d.changed, removed: $d.removed, added: $d.added}' >> "$LOGF" ||
+    die "log write failed ($LOGF). Nothing removed."
+}
 
 lock() {
   local check= out rc n p specs=() scope
@@ -76,8 +121,8 @@ lock() {
       *) die "unknown lock arg: $1" ;;
     esac
   done
-  [ -f "$lockf" ] && die "already locked ($lockf). The user must unlock first."
-  [ -f "$record" ] && die "already locked (record $record, lock file gone). The user must unlock first."
+  [ -f "$lockf" ] && die "already locked ($lockf). Run is over: test-lock.sh finish. A test must change: test-lock.sh unlock --reason \"<why>\"."
+  [ -f "$record" ] && die "already locked (record $record, lock file gone). Run test-lock.sh finish, or unlock --reason \"<why>\"."
   if [ -n "$check" ]; then
     out=$(cd "$top" && bash -c "$check" 2>&1); rc=$?
     [ $rc -eq 0 ] || { echo "test-lock: check failed (exit $rc), lock NOT written" >&2; printf '%s\n' "$out" | tail -n 20 >&2; exit 1; }
@@ -97,45 +142,91 @@ lock() {
     '{lockedAt: $at, specs: (if $s == "all" then $s else $s | split("\n") | unique end), files: .}' > "$lockf" || { rm -f "$lockf"; die "write failed"; }
   n=$(jq '.files | length' "$lockf")
   [ "$n" -gt 0 ] 2>/dev/null || { rm -f "$lockf"; die "nothing to lock: no test, snapshot or spec file found. Lock NOT written."; }
-  specs_hashed || { rm -f "$lockf"; die "a --spec file could not be hashed. Lock NOT written."; }
+  specs_hashed "$lockf" || { rm -f "$lockf"; die "a --spec file could not be hashed. Lock NOT written."; }
   mkdir -p "$STATE" && chmod 700 "$STATE" && cp "$lockf" "$record" || { rm -f "$lockf" "$record"; die "record write failed ($record). Lock NOT written."; }
+  # the baseline is the first lock of the run: a relock after unlock keeps it, finish removes it
+  if [ -f "$base" ]; then echo "test-lock: baseline kept from the first lock ($(jq -r '.lockedAt // "?"' "$base" 2>/dev/null), $(specs_label "$base" 2>/dev/null)): finish compares with it" >&2
+  else cp "$lockf" "$base" || { rm -f "$lockf" "$record"; die "baseline write failed ($base). Lock NOT written."; }; fi
   local ex; ex=$(git rev-parse --path-format=absolute --git-path info/exclude)
   mkdir -p "${ex%/*}"
   grep -qxF "$LOCK" "$ex" 2>/dev/null || echo "$LOCK" >> "$ex"
-  echo "locked: $n files ($(specs_label)) -> $lockf"
+  echo "locked: $n files ($(specs_label "$lockf")) -> $lockf"
 }
 
 verify() {
+  local d
   if [ -f "$record" ]; then
-    [ -f "$lockf" ] || die "lock file deleted ($lockf) but its record exists ($record). Tell the user."
-    cmp -s "$lockf" "$record" || die "lock file changed: it differs from its record ($record). Tell the user."
+    [ -f "$lockf" ] || die "lock file deleted ($lockf) but its record exists ($record). Close it: test-lock.sh finish, and put its output in the report."
+    cmp -s "$lockf" "$record" || die "lock file changed: it differs from its record ($record). Close it: test-lock.sh finish, and put its output in the report."
   else
     [ -f "$lockf" ] || die "no lock at $lockf"
-    die "no record for this lock ($record): the user must unlock and lock again."
+    die "no record for this lock ($record): run test-lock.sh finish, then lock again."
   fi
-  jq -e '.files | type == "object" and length > 0' "$lockf" >/dev/null 2>&1 || die "lock is empty or corrupt ($lockf), cannot verify. Tell the user."
-  # no "specs" key = lock from an older test-lock = all specs
-  jq -e 'if has("specs") then .specs else "all" end
-    | . == "all" or (type == "array" and length > 0 and all(.[]; type == "string" and startswith(".learning/specs/")
-      and endswith(".md") and (test("\n|(^|/)\\.\\.?(/|$)") | not)))' "$lockf" >/dev/null 2>&1 ||
-    die "lock specs list is corrupt ($lockf), cannot verify. Tell the user."
-  specs_hashed || die "a locked spec has no hash in the lock ($lockf), cannot verify. Tell the user."
-  local out rc scope
-  scope=$(jq -r 'if has("specs") and .specs != "all" then .specs[] else "all" end' "$lockf") || die "cannot read lock specs ($lockf)"
-  out=$(jq -rn --slurpfile old "$lockf" --slurpfile new <(hashes "$scope" | to_json) '
-    $old[0].files as $o | $new[0] as $n
-    | ([$o | keys[] | select($n[.] == null) | "removed: \(.)"]
-     + [$n | keys[] | select($o[.] == null) | "added: \(.)"]
-     + [$o | keys[] | select($n[.] != null and $n[.] != $o[.]) | "changed: \(.)"])[]'); rc=$?
-  [ $rc -eq 0 ] || die "compare failed (jq exit $rc), cannot verify"
-  [ -z "$out" ] && { echo "ok: $(jq '.files | length' "$lockf") locked files unchanged ($(specs_label))"; return 0; }
-  echo "$out"
-  exit 1
+  files_ok "$lockf" || die "lock is empty or corrupt ($lockf), cannot verify. Close it: test-lock.sh finish, and put its output in the report."
+  specs_ok "$lockf" || die "lock specs list is corrupt ($lockf), cannot verify. Close it: test-lock.sh finish, and put its output in the report."
+  specs_hashed "$lockf" || die "a locked spec has no hash in the lock ($lockf), cannot verify. Close it: test-lock.sh finish, and put its output in the report."
+  d=$(diff_json "$lockf") || die "compare failed, cannot verify"
+  jq -r '(.removed[] | "removed: \(.)"), (.added[] | "added: \(.)"), (.changed[] | "changed: \(.)")' <<<"$d"
+  jq -e '.changed + .removed | length == 0' <<<"$d" >/dev/null || exit 1
+  echo "ok: $(jq '.files | length' "$lockf") locked files unchanged ($(specs_label "$lockf"))"
 }
 
-unlock() { rm -f "$lockf" "$record" && echo "unlocked: $lockf"; }
+unlock() {
+  local d clean=true
+  read_reason "$@"
+  reason_ok || die "unlock needs --reason \"<why>\" (10+ characters). Nothing removed."
+  [ -f "$lockf" ] || [ -f "$record" ] || die "no lock to unlock ($lockf)"
+  if [ -f "$lockf" ] && files_ok "$lockf" && specs_ok "$lockf" && specs_hashed "$lockf" && d=$(diff_json "$lockf"); then
+    jq -e '.changed + .removed | length == 0' <<<"$d" >/dev/null || clean=false
+  else
+    d=$NO_DIFF; clean=false
+  fi
+  log_line unlock "$clean" "$d"
+  rm -f "$lockf" "$record" && echo "unlocked: $lockf (baseline kept: finish compares with it)"
+}
 
-# Walk up from $1 to the dir holding the lock. Pure bash, no git: runs on every Edit/Write/Bash.
+finish() {
+  local ref last d d2 known='{}' clean=true
+  read_reason "$@"
+  for ref in "$base" "$record" "$lockf" ""; do [ -f "$ref" ] && break; done
+  [ -n "$ref" ] || die "no lock to finish ($lockf)"
+  if files_ok "$ref" && specs_ok "$ref" && specs_hashed "$ref" && d=$(diff_json "$ref"); then
+    jq -r '(.changed[] | "changed since first lock: \(.)"), (.removed[] | "removed since first lock: \(.)"), (.added[] | "added: \(.)")' <<<"$d"
+    jq -e '.changed + .removed | length == 0' <<<"$d" >/dev/null || clean=false
+    known=$(jq -c .files "$ref")
+  else
+    d=$NO_DIFF; clean=false
+    echo "test-lock: the first lock ($ref) cannot be read as a lock, so a change cannot be ruled out" >&2
+  fi
+  # a file sealed only by a later lock (new test, other spec) is not in the first lock: the last lock judges it
+  for last in "$lockf" "$record" ""; do [ -f "$last" ] && break; done
+  if [ -n "$last" ] && ! cmp -s "$last" "$ref"; then
+    if files_ok "$last" && specs_ok "$last" && specs_hashed "$last" && d2=$(diff_json "$last"); then
+      d2=$(jq -cn --argjson k "$known" --argjson b "$d2" '{changed: [$b.changed[] | select($k[.] == null)], removed: [$b.removed[] | select($k[.] == null)]}')
+      jq -r '(.changed[] | "changed since last lock: \(.)"), (.removed[] | "removed since last lock: \(.)")' <<<"$d2"
+      jq -e '.changed + .removed | length == 0' <<<"$d2" >/dev/null || clean=false
+      d=$(jq -cn --argjson a "$d" --argjson b "$d2" '$a | .changed += $b.changed | .removed += $b.removed | .added -= ($b.changed + $b.removed)')
+    else
+      clean=false
+      echo "test-lock: the last lock ($last) cannot be read as a lock, so a change cannot be ruled out" >&2
+    fi
+  fi
+  if [ $clean = true ]; then
+    echo "ok: $(jq '.files | length' "$ref") locked files unchanged since first lock ($(specs_label "$ref"))"
+  else
+    reason_ok || die "tests changed or removed since first lock. Put them back, or finish --reason \"<why>\" (10+ characters). Nothing removed."
+  fi
+  log_line finish "$clean" "$d"
+  rm -f "$lockf" "$record" "$base" && echo "finished: $lockf"
+}
+
+log() {
+  [ -f "$LOGF" ] || return 0
+  jq -Rr --arg r "$top" 'fromjson? | select(.repo == $r)
+    | "\(.at) \(.action) \(if .clean then "clean" else "changed" end) added=\(.added | length) changed=\(.changed | length) removed=\(.removed | length) reason: \(.reason // "" | tostring | gsub("[[:cntrl:]]"; " "))"' "$LOGF"
+}
+
+# Walk up from $1 to the dir holding the lock. Pure bash, no git: runs on every Edit/Write.
 lock_root() {
   local d=$1
   while [ -n "$d" ]; do
@@ -155,75 +246,62 @@ spec_key() {
   echo ".learning/specs/${f#*/.learning/specs/}"
 }
 
-# 0 = $2 is a .learning/specs/*.md file NOT covered by the lock in $1: that lock has a "specs" list without it.
-# "all", no "specs" key, or an unreadable lock = covered.
-spec_free() {
-  local key
-  [[ $2 == *.md ]] && key=$(spec_key "$2") || return 1
-  jq -e --arg k "$key" '.specs | type == "array" and (any(.[]; . == $k) | not)' "$1/$LOCK" >/dev/null 2>&1
-}
-
 guard() {
-  local in p tool cwd f start root cmd c t w targets cand rc
+  local in p tool caller cwd f d s t start root key rc cmd re nl=$'\n'
+  # a real call: at the start of a command, optional bash/sh, optional quotes
+  re="(^|[;&|(${nl}])[[:space:]]*((ba)?sh[[:space:]]+)?[^[:space:];&|]*test-lock\\.sh[\"']?[[:space:]]+[\"']?(unlock|finish)"
   in=$(cat)
+  # runs on every Bash call: no jq unless the input names test-lock or a file
+  case $in in *test-lock*|*'"file_path"'*) ;; *) exit 0 ;; esac
   # jq missing or bad JSON: fail closed only for calls that name the lock, .claude, the record dir or a test file
-  p=$(jq -r '[.tool_name // "", .cwd // "", .tool_input.file_path // ""] | @tsv' <<<"$in" 2>/dev/null) || {
+  # tab is IFS whitespace (empty fields collapse): tool and caller are never empty
+  p=$(jq -r '[.tool_name // "-", (if (.agent_id // "") != "" then "helper" else "main" end), (.cwd // "" | if . == "" then "/" else . end), .tool_input.file_path // ""] | @tsv' <<<"$in" 2>/dev/null) || {
     case $in in *test-lock*|*.claude*|*.local/state*|*"$STATE"*|*.spec.ts*|*.test.ts*|*.e2e-spec.ts*|*e2e/*|*snapshots/*|*.learning/specs*|*/tests/*.rs*) echo "test-lock: cannot read the hook input (jq missing or bad JSON). Install jq." >&2; exit 2 ;; esac
     exit 0
   }
-  IFS=$'\t' read -r tool cwd f <<<"$p"
+  IFS=$'\t' read -r tool caller cwd f <<<"$p"
   case "$tool" in
+    Bash)
+      [ "$caller" = helper ] || exit 0
+      cmd=$(jq -r '.tool_input.command // ""' <<<"$in")
+      [[ $cmd =~ $re ]] && block "a helper cannot open the test lock (unlock, finish). Report back to the main session; it decides." ;;
     Edit|Write|MultiEdit)
+      shopt -s nocasematch
       [[ $f == /* ]] || f="$cwd/$f"
-      [[ $f == "$STATE"/* ]] && block "lock record"
+      d=$(cd -P "${f%/*}/" 2>/dev/null && pwd -P) && f="$d/${f##*/}"
+      # a symlink to a locked file is that file (specs: spec_key refuses a symlink itself)
+      if [[ $f != */.learning/specs/* ]] && [ -L "$f" ]; then
+        t=$(readlink "$f"); [[ $t == /* ]] || t="${f%/*}/$t"
+        d=$(cd -P "${t%/*}/" 2>/dev/null && pwd -P) && f="$d/${t##*/}"
+      fi
+      case "$f/" in */../*|*/./*) block "cannot resolve $f (its folder is missing). Use a plain path." ;; esac
+      s=$(cd -P "$STATE" 2>/dev/null && pwd -P) || s=$STATE
+      [[ $f == "$STATE"/* || $f == "$s"/* ]] && block "$f is test-lock state (record, baseline or log). Only test-lock.sh writes it."
+      [[ $f == */$LOCK ]] && block "the lock file is written by test-lock.sh only."
+      d=$(cd -P "$cwd" 2>/dev/null && pwd -P) && cwd=$d
       for start in "${f%/*}" "$cwd"; do
         root=$(lock_root "$start") || continue
-        is_locked "${f#"$root"/}" && ! spec_free "$root" "$f" && block
-        [[ $f == */$LOCK || $f == */test-lock.sh ]] && block
+        if [[ $f == */.learning/specs/* ]]; then key=$(spec_key "$f") || block "$SEALED"
+        elif [[ $f == "$root"/* ]]; then key=${f#"$root"/}
+        else continue; fi
+        jq -e --arg k "$key" '.files | keys | any(ascii_downcase == ($k | ascii_downcase))' "$root/$LOCK" >/dev/null 2>&1; rc=$?
+        [ $rc -eq 0 ] && block "$SEALED"
+        # unreadable lock: fail closed for test-like paths only, so other edits in the repo go on
+        [ $rc -eq 1 ] || { is_locked "$key" && block "cannot read the lock ($root/$LOCK). Run test-lock.sh finish."; }
       done ;;
-    Bash)
-      cmd=$(jq -r '.tool_input.command // ""' <<<"$in")
-      # records live outside every repo: guarded with or without a lock here
-      case $cmd in *.local/state*|*XDG_STATE_HOME*|*"$STATE"*) { [[ $cmd == *test-lock* ]] || grep -qE "$WV" <<<"$cmd"; } && block "lock record" ;; esac
-      [[ $cmd == *test-lock* && $cmd == *HOME=* ]] && block "HOME change hides the lock record"
-      root=
-      # ponytail: checks cwd + `cd <dir>` targets only. `git -C`/`--prefix` dirs not followed; `verify` still catches edits.
-      for t in "$cwd" $(grep -oE '(^|[;&|(] *)cd +[^ ;&|)]+' <<<"$cmd" | sed -E 's/.*cd +//'); do
-        t=${t/#\~/$HOME}
-        [[ $t == /* ]] || t="$cwd/$t"
-        root=$(lock_root "$t") && break
-      done
-      [ -n "$root" ] || exit 0
-      c=${cmd//test-lock.sh verify/}
-      c=${c//test-lock.sh lock/}
-      [[ $c == *test-lock[.*?[]* ]] && block
-      [[ $cmd == *--update-snapshots* || $cmd == *--updateSnapshot* ]] && block
-      grep -qE '(jest|vitest|playwright|(npm|pnpm|yarn|bun)( run)? test)' <<<"$cmd" &&
-        grep -qE '(^|[[:space:]])(-u|--update)([[:space:]]|$)' <<<"$cmd" && block
-      w=; grep -qE "$WV" <<<"$cmd" && w=1
-      # write targets: `> f`, `>> f`, `tee [-a] f` (`2>&1` has no file target)
-      targets=$(grep -oE '>>?[[:space:]]*[^[:space:];&|<>()]+' <<<"$cmd" | sed -E 's/^>+[[:space:]]*//'
-        grep -oE '(^|[^[:alnum:]_.-])tee( +-[[:alnum:]]+)* +[^ ;&|<>()]+' <<<"$cmd" | sed -E 's/.* //')
-      [[ ( -n $w && $cmd == *.claude* ) || $targets == *.claude* ]] && block "touches .claude"
-      if [ -n "$w" ]; then cand=$cmd; else cand=$targets; fi
-      [ -n "$cand" ] || exit 0
-      # any .learning/specs write, whatever the --spec scope: text match cannot tell which spec a glob or folder hits
-      case $cand in *.spec.ts*|*.test.ts*|*.e2e-spec.ts*|*e2e/*|*snapshots/*|*.learning/specs*|*/tests/*.rs*) block "writes a locked test file" ;; esac
-      # a locked file named from another dir (e2e/login.ts as login.ts): match basenames from the lock
-      jq -e --arg c "$cand" '[.files | keys[] | sub(".*/"; "")] | unique | any(. as $b | $c | contains($b))' "$root/$LOCK" >/dev/null 2>&1
-      rc=$?
-      [ $rc -eq 1 ] || block "writes a locked test file" ;;
   esac
   exit 0
 }
 
 case "${1:-}" in
   guard) guard ;;
-  lock|verify|unlock)
+  lock|verify|unlock|finish|log)
     top=$(git rev-parse --show-toplevel 2>/dev/null) || die "not a git repo. Run from the repo."
     common=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
     lockf="$top/$LOCK"
-    record="$STATE/$(printf %s "$top" | shasum -a 256 | cut -c1-64).json"
+    id=$(printf %s "$top" | shasum -a 256 | cut -c1-64)
+    record="$STATE/$id.json"
+    base="$STATE/$id.base.json"
     "$@" ;;
-  *) echo "usage: test-lock.sh lock [--check \"<cmd>\"] [--spec <file>]...|verify|unlock|guard" >&2; exit 1 ;;
+  *) echo "usage: test-lock.sh lock [--check \"<cmd>\"] [--spec <file>]...|verify|unlock --reason \"<why>\"|finish [--reason \"<why>\"]|log|guard" >&2; exit 1 ;;
 esac

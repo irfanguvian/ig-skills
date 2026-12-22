@@ -99,8 +99,8 @@ Then: `orphan tests: none` · `rules without test: none`.
 <Map table, Final column filled>
 ## Suite
 <command per layer + quoted summary line, e.g. `Tests  14 passed (14)`>
-## Lock
-<`test-lock.sh verify` output, quoted>
+## Old tests
+<`old-tests-changed.sh` output, quoted; every listed file with the user's yes>
 ## Mutation
 | mutation | file:line | killed by | survived? |
 ## Evidence

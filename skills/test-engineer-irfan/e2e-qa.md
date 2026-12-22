@@ -50,7 +50,7 @@ Each case, this exact shape:
 ```
 
 Rules:
-- ALWAYS E2E. Test through the real surface (HTTP endpoint, real browser page). Unit tests are NOT this skill's job.
+- Always E2E. Test through the real surface (HTTP endpoint, real browser page). Unit tests are not this skill's job.
 - **Testing Trophy:** E2E is the top, thinnest layer — critical paths of the change only. Static, integration, and unit checks live elsewhere; do not re-test them here.
 - **Quality over quantity.** Write the fewest cases that prove the change is safe. 3-5 cases is often enough. No hard cap: add a case only for another distinct changed behaviour, never to pad coverage.
 - **Scoped to the change.** Every case has a `Source:` — the changed `file:line` or the doc row it proves. No source = delete the case. No edge-case hunting in code the change did not touch.
@@ -69,7 +69,7 @@ Slop filter — before Phase 3, drop or rewrite any case that:
 Before running ANYTHING: present plan draft to user. Draft = the test cases from Phase 2 + target env + what data will be created/changed + tools used (curl/newman/browser). Use AskUserQuestion if available (approve / edit / cancel), else prose.
 
 Rules:
-- NEVER execute before explicit approval. No "I'll start while you read".
+- Never execute before explicit approval. No "I'll start while you read".
 - After approval: run EXACTLY the approved plan. No extra cases, no extra endpoints, no scope creep. New case idea mid-run → STOP and ask user (AskUserQuestion) before running it. Declined, or running as subagent (cannot ask) → note in report under Findings as "suggested, not run", do not execute.
 - User edits plan → update draft, re-present, wait again.
 
@@ -78,7 +78,7 @@ Rules:
 ### Env + data rules (HARD)
 
 - Default target: **local** (localhost app + local Postgres). Local = free rein: seed, insert, update, delete test data as needed to exercise API/frontend. Local Postgres via the `postgres-irfan-axi` skill/CLI — localhost only. Test needs direct db change (create/alter table, seed data, inspect rows, run .sql script)? Use `postgres-irfan-axi` commands (`createdb`, `run`, `exec`, `query` with `-d <db>`), not raw psql. Its guards still apply: DROP DATABASE never; DROP TABLE/TRUNCATE only after user approval + `--yes`.
-- **Staging/remote env: READ-ONLY on data.** No INSERT/UPDATE/DELETE, no seeding, no mutating endpoints that change real records (POST/PUT/PATCH/DELETE against staging data = forbidden unless user explicitly approved that exact call in the plan). Data changes ONLY on local connection.
+- **Staging/remote env: read-only on data.** No INSERT/UPDATE/DELETE, no seeding, no mutating endpoints that change real records (POST/PUT/PATCH/DELETE against staging data = forbidden unless user explicitly approved that exact call in the plan). Data changes ONLY on local connection.
 - Unsure if connection is local? Check host: not `localhost`/`127.0.0.1` = treat as staging = read-only.
 - Production: never target. Full stop.
 
@@ -99,7 +99,7 @@ Preference order (headed, real input events — project rules may name the Chrom
 2. **claude-in-chrome MCP tools** — fallback when axi cannot attach, errors, or a `click` changes nothing twice (fresh snapshot shows no change). Note per step which driver ran it.
 3. Both fail → BLOCKED (tooling). Headless never counts as visual evidence.
 
-Act like human QA: navigate page, click the actual button, type into the actual field, submit, observe. NOT just checking DOM exists. Console errors during flow = finding, include in report.
+Act like human QA: navigate page, click the actual button, type into the actual field, submit, observe. Not just checking DOM exists. Console errors during flow = finding, include in report.
 
 **Filmed flow (Irfan, 2 Dec 2026) — when the project rules name a filming tool** (the project's `CLAUDE.local.md` names the tool and its folder; read the tool's README first). The film is then the driver for the flow proof, and the list above is for looking around, debugging and design compare.
 1. **Plan before the camera.** Each approved case's `Steps:` and `Expect:` become the flow's plan rows (step + expected + why + source), written into the flow file before any browser opens. `why` is the business reason for the step and `source` names where it comes from (`.learning/…` or the ticket's expectation); never a guess (`narrated-video.md`). Selectors are read from the code first. No deciding or searching while it records.
@@ -128,7 +128,7 @@ Frontend action then verify backend effect via curl (or vice versa). Both eviden
 
 ## Phase 5 — Evidence + report
 
-Write `docs/verification/<YYYY-MM-DD>-<slug>.md`. Caveman style, normal level (not ultra) — easy English, short words, fragments OK, zero fluff, no bare codes. MUST contain mermaid diagram of tested flow (sequence diagram for API chains, flowchart for UI paths).
+Write `docs/verification/<YYYY-MM-DD>-<slug>.md`. Easy English, short words, zero fluff, no bare codes. It must contain mermaid diagram of tested flow (sequence diagram for API chains, flowchart for UI paths).
 
 Report skeleton:
 

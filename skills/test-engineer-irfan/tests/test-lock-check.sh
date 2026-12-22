@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Asserts test-lock.sh: `lock --check` gate, `lock --spec` scope, fail-closed verify, lock record, guard deny/allow.
+# Asserts test-lock.sh: `lock --check` gate, `lock --spec` scope, fail-closed verify, lock record, baseline,
+# `unlock --reason`, `finish`, the openings log, guard deny/allow.
 # Run: bash ~/.claude/skills/test-engineer-irfan/tests/test-lock-check.sh  (exit 0 = all pass)
 set -u
 TL=${TL:-$HOME/.claude/hooks/test-lock.sh}
@@ -13,7 +14,7 @@ echo "it('x', () => {})" > "$R/src/a.spec.ts"
 L=$R/.claude/test-lock.json
 # HOME + XDG_STATE_HOME isolated so nothing writes outside the temp dir (lock record goes to $T/state).
 run() { (cd "$R/src" && HOME=$T XDG_STATE_HOME=$T/state bash "$TL" "$@" >"$T/out" 2>"$T/err"); echo $?; }
-# what the user's unlock leaves behind: no lock, no record
+# what a finished run leaves behind: no lock, no record, no baseline (the log goes too)
 clean() { rm -rf "$L" "$T/state"; }
 
 # a) passing check -> lock written; check runs from repo root (pwd in subdir src/)
@@ -72,11 +73,12 @@ rc=$(run verify)
 rm -f "$M"
 rc=$(run verify)
 [ "$rc" -eq 1 ] || fail "g: verify rc $rc with no record"
-grep -q 'no record for this lock .*the user must unlock and lock again' "$T/err" || fail "g: no msg: $(cat "$T/err")"
+grep -q 'no record for this lock .*finish' "$T/err" || fail "g: no msg: $(cat "$T/err")"
+! grep -qi 'the user must' "$T/err" || fail "g: message still sends Claude to the user"
 
-# h) unlock clears lock and record; lock works again
+# h) unlock --reason clears lock and record; lock works again
 cp "$L" "$M"
-rc=$(run unlock)
+rc=$(run unlock --reason 'self-test case h, lock again next')
 [ "$rc" -eq 0 ] && [ ! -e "$L" ] && [ ! -e "$M" ] || fail "h: unlock left lock or record"
 rc=$(run lock)
 [ "$rc" -eq 0 ] || fail "h: relock after unlock rc $rc: $(cat "$T/err")"
@@ -108,23 +110,31 @@ restore; clean
 run lock >/dev/null; mkdir -p "$R/e2e"; echo x > "$R/e2e/login.ts"; clean; run lock >/dev/null
 g() { jq -n --arg d "$1" --arg c "$2" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' |
   (HOME=$T XDG_STATE_HOME=$T/state bash "$TL" guard 2>"$T/err"); echo $?; }
-# k) delete / truncate the lock by glob or dir -> denied
-for c in 'rm .claude/test-lock.*' 'rm -rf .claude' ': > .claude/test-lock.json' 'cd .claude && rm *'; do
-  [ "$(g "$R" "$c")" -eq 2 ] || fail "k: guard allowed: $c"
+# k) rule 6: a shell command is never refused by its text, lock on (most of these were refused before)
+for c in 'ls -la .claude/test-lock.json' 'cat .claude/test-lock.json | head -5' 'grep -n "soft-deletes" src/a.spec.ts' \
+         'git diff -- src/a.spec.ts > /tmp/d.txt' 'sort -u names.txt' "sed -i '' s/x/y/ src/a.ts" \
+         'cat >> /tmp/scratch/x.spec.ts <<EOF' 'python3 /tmp/s.py ~/.local/state/test-lock' 'rm -rf .claude/worktrees/old' \
+         'npx vitest run src/a.spec.ts 2>&1 | tee /tmp/vt.log' 'npx vitest run src/a.spec.ts > /tmp/vt.log' 'cat .claude/settings.json'; do
+  [ "$(g "$R" "$c")" -eq 0 ] || fail "k: guard blocked: $c ($(cat "$T/err"))"
 done
-# l) Bash writes onto locked files -> denied (path, redirect, cp, basename from another dir)
-for c in "sed -i '' s/x/y/ src/a.spec.ts" 'echo x > src/a.spec.ts' 'cp /tmp/x src/a.spec.ts' 'rm src/*.spec.ts'; do
-  [ "$(g "$R" "$c")" -eq 2 ] || fail "l: guard allowed: $c"
+[ "$(g "$T" 'ls ~/.local/state/test-lock')" -eq 0 ] || fail "k: guard blocked a record-dir listing from a folder with no lock"
+# l) rule 6, negative: a shell edit of a locked test is not refused, but verify shows it
+[ "$(g "$R" "sed -i '' s/x/y/ src/a.spec.ts")" -eq 0 ] || fail "l: shell edit refused by text"
+edit
+rc=$(run verify)
+[ "$rc" -eq 1 ] && grep -qxF 'changed: src/a.spec.ts' "$T/out" || fail "l: shell edit of a locked test not shown by verify (rc $rc): $(cat "$T/out" "$T/err")"
+restore
+# m) rule 7: a helper (agent_id in the hook input) cannot open the lock; the main session can; verify is open to both
+gh() { jq -n --arg d "$R" --arg c "$1" '{tool_name:"Bash",cwd:$d,agent_id:"a1",agent_type:"lane-builder",tool_input:{command:$c}}' |
+  (HOME=$T XDG_STATE_HOME=$T/state bash "$TL" guard 2>"$T/err"); echo $?; }
+for c in 'bash ~/.claude/hooks/test-lock.sh unlock --reason "helper wants to add a case"' 'cd src && bash ~/.claude/hooks/test-lock.sh finish' \
+         'bash ~/.claude/hooks/test-lock.sh  finish --reason "done here, closing"'; do
+  [ "$(gh "$c")" -eq 2 ] || fail "m: helper allowed: $c"
+  grep -qi 'main session' "$T/err" || fail "m: block message does not send the helper to the main session: $(cat "$T/err")"
+  [ "$(g "$R" "$c")" -eq 0 ] || fail "m: main session blocked: $c ($(cat "$T/err"))"
 done
-[ "$(g "$R/e2e" "sed -i '' s/x/y/ login.ts")" -eq 2 ] || fail "l: basename write from e2e/ allowed"
-grep -q 'writes a locked test file' "$T/err" || fail "l: no reason in block msg"
-# l2) normal gate commands stay allowed (redirect/tee to a non-locked file, read .claude)
-for c in 'npx vitest run src/a.spec.ts 2>&1 | tee /tmp/vt.log' 'npx vitest run src/a.spec.ts > /tmp/vt.log' 'cat .claude/settings.json'; do
-  [ "$(g "$R" "$c")" -eq 0 ] || fail "l2: guard blocked: $c ($(cat "$T/err"))"
-done
-# m) record dir is guarded from any cwd; HOME override next to test-lock denied
-[ "$(g "$T" 'rm -rf ~/.local/state/test-lock')" -eq 2 ] || fail "m: record dir delete allowed"
-[ "$(g "$R" 'HOME=/tmp/x bash test-lock.sh verify')" -eq 2 ] || fail "m: HOME override allowed"
+[ "$(gh 'bash ~/.claude/hooks/test-lock.sh verify')" -eq 0 ] || fail "m: helper verify blocked"
+[ "$(gh 'npx vitest run src/a.spec.ts')" -eq 0 ] || fail "m: helper test run blocked"
 # n) jq missing -> lock/.claude call denied, unrelated call allowed
 mkdir -p "$T/nojq"; ln -s "$(command -v cat)" "$T/nojq/cat"
 B=$(command -v bash)
@@ -192,29 +202,26 @@ rc=$(run verify)
 [ "$rc" -eq 1 ] && [ "$(cat "$T/out")" = "changed: $SB" ] || fail "r: B edit passed legacy verify (rc $rc): $(cat "$T/out")"
 spec B; clean
 
-# s) guard with a --spec A lock: Edit on B free; Edit on A blocked (also ../, symlinked folder); any Bash write naming .learning/specs blocked
+# s) guard with a --spec A lock: Edit on B free; Edit on A blocked (also ../, symlinked folder); a Bash command naming a spec is not refused by text
 ge() { jq -n --arg d "${2:-$R}" --arg f "$1" '{tool_name:"Edit",cwd:$d,tool_input:{file_path:$f}}' |
   (HOME=$T XDG_STATE_HOME=$T/state bash "$TL" guard 2>"$T/err"); echo $?; }
 run lock --spec $SA >/dev/null
 [ "$(ge "$S/B.md")" -eq 0 ] || fail "s: Edit on unlocked spec B blocked ($(cat "$T/err"))"
-[ "$(g "$R" "echo x > $SB")" -eq 2 ] || fail "s: Bash write naming .learning/specs (spec B) allowed"
-[ "$(g "$R" "echo x > .learning/specs/mod/A.m?")" -eq 2 ] || fail "s: Bash write to locked spec A by glob allowed"
+[ "$(g "$R" "grep -n rule $SA > /tmp/rules.txt")" -eq 0 ] || fail "s: Bash command naming a locked spec refused by text"
 [ "$(ge "$S/A.md")" -eq 2 ] || fail "s: Edit on locked spec A allowed"
 [ "$(ge "$S/nope/../A.md")" -eq 2 ] || fail "s: Edit on locked spec A via ../ allowed"
 ln -s mod "$R/.learning/specs/alias"
 [ "$(ge "$R/.learning/specs/alias/A.md")" -eq 2 ] || fail "s: Edit on locked spec A via symlinked folder allowed"
 rm "$R/.learning/specs/alias"
-[ "$(g "$R" "echo x > $SA")" -eq 2 ] || fail "s: Bash write to locked spec A allowed"
 clean
 
-# s2) guard with an "all" lock and a legacy lock: B blocked too
+# s2) guard with an "all" lock and a legacy lock: B is listed, so blocked too; a new spec file is free (rule 2)
 run lock >/dev/null
 for kind in all legacy; do
   [ $kind = legacy ] && { jq 'del(.specs)' "$L" > "$T/legacy" && cp "$T/legacy" "$L"; }
   [ "$(jq -c .specs "$L")" = "$([ $kind = all ] && echo '"all"' || echo null)" ] || fail "s2: $kind lock setup wrong"
   [ "$(ge "$S/B.md")" -eq 2 ] || fail "s2: $kind lock, Edit on spec B allowed"
-  [ "$(g "$R" "echo x > $SB")" -eq 2 ] || fail "s2: $kind lock, Bash write to spec B allowed"
-  [ "$(g "$R" "echo x > .learning/specs/mod/C.md")" -eq 2 ] || fail "s2: $kind lock, Bash write to a new spec allowed"
+  [ "$(ge "$S/C.md")" -eq 0 ] || fail "s2: $kind lock, Edit on a new spec file blocked ($(cat "$T/err"))"
 done
 clean
 
@@ -254,4 +261,119 @@ spec A ' v2'
 rc=$(runw verify)
 [ "$rc" -eq 1 ] && [ "$(cat "$T/out")" = "changed: $SA" ] || fail "u: A edit not caught from worktree (rc $rc): $(cat "$T/out")"
 
-echo "PASS: 25 cases (a, b, b2, c, d, e, f, g, h, i, j, k, l, l2, m, n, o, p, q, r, s, s2, t, u, v)"
+
+# ===== seal rules. Fresh repo R2: one old test (a), one test file of the ticket (t).
+R2=$T/repo2; mkdir -p "$R2/src"; git -C "$R2" init -q || fail "git init R2"
+echo "it('old', () => {})" > "$R2/src/a.spec.ts"; echo "it('ticket', () => {})" > "$R2/src/t.spec.ts"
+L2=$R2/.claude/test-lock.json
+K=$(printf %s "$(git -C "$R2" rev-parse --show-toplevel)" | shasum -a 256 | cut -c1-64)
+M2=$T/state/test-lock/$K.json; B2=$T/state/test-lock/$K.base.json; LOG=$T/state/test-lock/openings.log
+run2() { (cd "$R2/src" && HOME=$T XDG_STATE_HOME=$T/state bash "$TL" "$@" >"$T/out" 2>"$T/err"); echo $?; }
+gw() { jq -n --arg d "${3:-$R2}" --arg f "$2" --arg t "$1" '{tool_name:$t,cwd:$d,tool_input:{file_path:$f}}' |
+  (HOME=$T XDG_STATE_HOME=$T/state bash "$TL" guard 2>"$T/err"); echo $?; }
+gone() { [ ! -e "$L2" ] && [ ! -e "$M2" ] && [ ! -e "$B2" ]; }
+old() { echo "it('old', () => {})" > "$R2/src/a.spec.ts"; }
+weaken() { echo "it('old, weakened', () => {})" > "$R2/src/a.spec.ts"; }
+rm -rf "$T/state"
+
+# w) rule 1: finish on an untouched run -> exit 0; lock, record and baseline gone; one log line
+rc=$(run2 lock)
+[ "$rc" -eq 0 ] && [ -f "$B2" ] || fail "w: lock wrote no baseline at $B2 (rc $rc): $(cat "$T/err")"
+rc=$(run2 finish)
+[ "$rc" -eq 0 ] || fail "w: finish rc $rc on an untouched run: $(cat "$T/out" "$T/err")"
+grep -qxF 'ok: 2 locked files unchanged since first lock (specs: all)' "$T/out" || fail "w: no ok line: $(cat "$T/out")"
+gone || fail "w: finish left lock, record or baseline"
+[ "$(jq -c 'select(.action == "finish") | [.clean, (.changed | length)]' "$LOG")" = '[true,0]' ] || fail "w: log line wrong: $(cat "$LOG" 2>&1)"
+
+# w2) rule 1, negative: an old test changed -> finish exit 1, names it, removes nothing; with --reason it closes and logs
+run2 lock >/dev/null
+weaken
+rc=$(run2 finish)
+[ "$rc" -eq 1 ] || fail "w2: finish rc $rc although an old test changed"
+grep -qxF 'changed since first lock: src/a.spec.ts' "$T/out" || fail "w2: changed test not named: $(cat "$T/out")"
+grep -q -- '--reason' "$T/err" || fail "w2: no hint to --reason: $(cat "$T/err")"
+[ -f "$L2" ] && [ -f "$M2" ] && [ -f "$B2" ] || fail "w2: refused finish removed something"
+rc=$(run2 finish --reason 'x')
+[ "$rc" -eq 1 ] && [ -f "$L2" ] || fail "w2: finish accepted a one-letter reason"
+rc=$(run2 finish --reason 'contract changed, the user said yes to the new rule')
+[ "$rc" -eq 0 ] && gone || fail "w2: finish --reason rc $rc or files left: $(cat "$T/err")"
+grep -qxF 'changed since first lock: src/a.spec.ts' "$T/out" || fail "w2: finish --reason hid the changed test: $(cat "$T/out")"
+[ "$(jq -c 'select(.clean == false) | [.action, .reason, .changed]' "$LOG")" = '["finish","contract changed, the user said yes to the new rule",["src/a.spec.ts"]]' ] || fail "w2: log line wrong: $(cat "$LOG")"
+old
+
+# x) rule 2: a new test file may be written while locked; verify lists it and stays 0; a listed file stays blocked
+run2 lock >/dev/null
+[ "$(gw Write "$R2/src/new.spec.ts")" -eq 0 ] || fail "x: Write of a new test file blocked ($(cat "$T/err"))"
+[ "$(gw Write "$T/scratch/probe.e2e-spec.ts")" -eq 0 ] || fail "x: Write of a scratch test file outside the repo blocked ($(cat "$T/err"))"
+[ "$(gw Write "$R2/src/a.spec.ts")" -eq 2 ] || fail "x: Write on a listed test file allowed"
+grep -q -- 'unlock --reason' "$T/err" || fail "x: block message does not name unlock --reason: $(cat "$T/err")"
+! grep -qi 'tell the user' "$T/err" || fail "x: block message still says tell the user"
+[ "$(gw Edit "src/t.spec.ts")" -eq 2 ] || fail "x: Edit on a listed test file by relative path allowed"
+[ "$(gw Edit "$L2")" -eq 2 ] || fail "x: Edit on the lock file allowed"
+[ "$(gw Write "$M2" "$T")" -eq 2 ] || fail "x: Write on the lock record allowed"
+[ "$(gw Write "$LOG" "$T")" -eq 2 ] || fail "x: Write on the openings log allowed"
+echo "it('new', () => {})" > "$R2/src/new.spec.ts"
+rc=$(run2 verify)
+[ "$rc" -eq 0 ] || fail "x: verify rc $rc with only a new file: $(cat "$T/out" "$T/err")"
+grep -qxF 'added: src/new.spec.ts' "$T/out" && grep -qxF 'ok: 2 locked files unchanged (specs: all)' "$T/out" || fail "x: verify output: $(cat "$T/out")"
+rc=$(run2 finish)
+[ "$rc" -eq 0 ] && gone && grep -qxF 'added: src/new.spec.ts' "$T/out" || fail "x: finish with only a new file rc $rc: $(cat "$T/out" "$T/err")"
+[ "$(jq -c 'select(.added == ["src/new.spec.ts"]) | .clean' "$LOG")" = true ] || fail "x: added file not in the log: $(cat "$LOG")"
+rm "$R2/src/new.spec.ts"
+
+# y) rule 3: unlock needs a reason of 10+ characters; it keeps the baseline
+run2 lock >/dev/null
+rc=$(run2 unlock);                       [ "$rc" -eq 1 ] && [ -f "$L2" ] && grep -q -- '--reason' "$T/err" || fail "y: unlock with no reason accepted (rc $rc)"
+rc=$(run2 unlock --reason);              [ "$rc" -eq 1 ] && [ -f "$L2" ] && grep -q -- '--reason' "$T/err" || fail "y: unlock --reason with no text accepted (rc $rc)"
+rc=$(run2 unlock --reason 'x');          [ "$rc" -eq 1 ] && [ -f "$L2" ] && grep -q -- '--reason' "$T/err" || fail "y: one-letter reason accepted (rc $rc)"
+rc=$(run2 unlock --reason '            '); [ "$rc" -eq 1 ] && [ -f "$L2" ] && grep -q -- '--reason' "$T/err" || fail "y: blank reason accepted (rc $rc)"
+rc=$(run2 unlock --reason 'more cases for the ticket test file')
+[ "$rc" -eq 0 ] && [ ! -e "$L2" ] && [ ! -e "$M2" ] || fail "y: unlock --reason rc $rc or lock left: $(cat "$T/err")"
+[ -f "$B2" ] || fail "y: unlock removed the baseline"
+cp "$B2" "$T/base-before"
+
+# y2) rule 5, the cheat path: unlock, change an OLD test, lock again -> verify is green, finish still names the old test
+weaken
+rc=$(run2 lock)
+[ "$rc" -eq 0 ] || fail "y2: lock again rc $rc: $(cat "$T/err")"
+cmp -s "$B2" "$T/base-before" || fail "y2: lock again overwrote the baseline"
+rc=$(run2 verify)
+[ "$rc" -eq 0 ] || fail "y2: verify after lock again rc $rc"
+rc=$(run2 finish)
+[ "$rc" -eq 1 ] && grep -qxF 'changed since first lock: src/a.spec.ts' "$T/out" || fail "y2: change of an old test hidden by unlock + lock (rc $rc): $(cat "$T/out")"
+! grep -q 't.spec.ts' "$T/out" || fail "y2: untouched ticket test named: $(cat "$T/out")"
+rm "$R2/src/t.spec.ts"
+rc=$(run2 finish)
+[ "$rc" -eq 1 ] && grep -qxF 'removed since first lock: src/t.spec.ts' "$T/out" || fail "y2: removed test not named (rc $rc): $(cat "$T/out")"
+echo "it('ticket', () => {})" > "$R2/src/t.spec.ts"; old
+rc=$(run2 finish)
+[ "$rc" -eq 0 ] && gone || fail "y2: finish after the tests were put back rc $rc: $(cat "$T/out" "$T/err")"
+# log: one line per opening of this repo, with the reason; another repo does not see it
+rc=$(run2 log)
+[ "$rc" -eq 0 ] && grep -q 'unlock.*more cases for the ticket test file' "$T/out" || fail "y2: log does not show the unlock reason: $(cat "$T/out" "$T/err")"
+[ "$(grep -c . "$T/out")" -eq "$(jq -c --arg r "$(git -C "$R2" rev-parse --show-toplevel)" 'select(.repo == $r)' "$LOG" | grep -c .)" ] || fail "y2: log line count differs from the log file"
+run log >/dev/null
+! grep -q 'more cases for the ticket test file' "$T/out" || fail "y2: log of another repo shows this repo's line"
+
+# z) rule 4: leftovers. A record with no lock file, an old lock with no baseline, and nothing at all
+run2 lock >/dev/null; rm -f "$L2" "$B2"
+rc=$(run2 finish)
+[ "$rc" -eq 0 ] && gone || fail "z: finish on a record with no lock file rc $rc: $(cat "$T/out" "$T/err")"
+run2 lock >/dev/null; rm -f "$B2"
+rc=$(run2 finish)
+[ "$rc" -eq 0 ] && gone || fail "z: finish on an old lock with no baseline rc $rc: $(cat "$T/out" "$T/err")"
+run2 lock >/dev/null; rm -f "$B2"; weaken
+rc=$(run2 finish)
+[ "$rc" -eq 1 ] && grep -qxF 'changed since first lock: src/a.spec.ts' "$T/out" || fail "z: old lock with no baseline hid a changed test (rc $rc): $(cat "$T/out")"
+old; run2 finish >/dev/null
+rc=$(run2 finish)
+[ "$rc" -eq 1 ] && grep -q 'no lock' "$T/err" || fail "z: finish with nothing to finish rc $rc: $(cat "$T/err")"
+rc=$(run2 unlock --reason 'nothing here to unlock at all')
+[ "$rc" -eq 1 ] && grep -q 'no lock' "$T/err" || fail "z: unlock with nothing to unlock rc $rc"
+# after a finish, the next lock starts a new baseline
+echo "it('old, v2 by a merged ticket', () => {})" > "$R2/src/a.spec.ts"
+run2 lock >/dev/null
+rc=$(run2 finish)
+[ "$rc" -eq 0 ] && gone || fail "z: a new run was compared with the baseline of a finished run (rc $rc): $(cat "$T/out")"
+
+echo "PASS: 30 cases (a, b, b2, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, s2, t, u, v, w, w2, x, y, y2, z)"

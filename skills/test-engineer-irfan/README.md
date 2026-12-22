@@ -1,11 +1,11 @@
 # test-engineer-irfan
 
 A Claude Code skill for spec-first testing.
-For any behaviour change it makes the agent write a short spec first, get it approved, write tests from the spec only, lock the tests, and only then write the code.
+For any behaviour change it makes the agent write a short spec first, get it approved, write tests from the spec only, see them fail, and only then write the code. At the end it lists every old test that changed, and each one needs your yes.
 The pass or fail verdict comes from real command output, never from the agent's own notes.
 It also has an end-to-end QA mode: test a doc or a diff against the running app with curl or a real browser, and save the evidence.
 
-The skill is instructions (Markdown) plus one enforced piece: the [test-lock](../../tools/test-lock/README.md) hook.
+The skill is instructions (Markdown) plus two checks backed by code: `old-tests-changed.sh` lists old test files changed since the run started, and a sha256 of the approved spec shows if the spec changed. [test-lock](../../tools/test-lock/README.md) is a separate tool in this repo; the skill does not call it.
 
 ## Why it exists
 
@@ -16,7 +16,7 @@ AI agents are bad at testing their own code in a few known ways:
 - The agent writes "verified" with no command output behind it.
 - Coverage looks high, but the tests would still pass if the code was broken.
 
-This skill answers each one: expected values are worked out by hand in a spec, the tests are written from the approved spec only, never from the code's output, a hook locks the tests, and a mutation check proves the tests can fail.
+This skill answers each one: expected values are worked out by hand in a spec, the tests are written from the approved spec only, never from the code's output, a check at the end lists every old test that changed, and a mutation check proves the tests can fail.
 
 ## Narrated videos
 
@@ -37,12 +37,12 @@ flowchart TD
   Q -->|changes| S
   Q -->|yes| T[Main writes tests from the spec only]
   T --> R[Red check: new tests fail for the right reason]
-  R --> K[test-lock.sh lock --check lint and types]
-  K --> M[Agent writes the code. Tests stay locked]
-  M --> X[Verify: test suite, lock verify, mutation check]
-  X -->|a mutation survives| U[User unlocks, adds a spec row]
+  R --> K[Lint and types on the new tests]
+  K --> M[Agent writes the code. New tests may get stronger, never weaker]
+  M --> X[Verify: test suite, old-tests check, spec hash, mutation check]
+  X -->|a mutation survives| U[New spec row the user approves, new test file]
   U --> T
-  X -->|clean| D[Report. User runs unlock]
+  X -->|clean| D[Report quotes the old-tests check]
 ```
 
 Files:
@@ -50,14 +50,16 @@ Files:
 - `SKILL.md`: the main workflow (Phase 1 to 8, lite path, hard rules).
 - `templates.md`: spec, bug spec, index line, review page, rule-to-test map, red check and report shapes.
 - `e2e-qa.md`: the QA mode (test cases, plan approval, curl and browser execution, evidence report).
-- `tests/test-lock-check.sh`: self-test for `test-lock.sh lock --check`.
+- `tests/test-lock-check.sh`: self-test for the separate `test-lock.sh` tool (lock, verify, unlock, finish, log, guard).
+- `tests/test-lock-last-lock-check.sh`: self-test for `finish` against the last lock, the helper rule and path spelling.
 
 ## Requirements
 
 Required:
 
 - Claude Code (the skill uses the Skill tool, subagents and AskUserQuestion).
-- [test-lock](../../tools/test-lock/README.md) at `~/.claude/hooks/test-lock.sh`, registered as a `PreToolUse` hook. Its requirements apply: bash 3.2+, git 2.31+, `jq`, `shasum`.
+- `old-tests-changed.sh` at `~/.claude/skills/irfan-gates/bin/`, from the author's `irfan-gates` skill. It is not in this repo yet. Without it the report says the old-tests check did not run.
+- `shasum`, for the spec hash.
 - The [learning](../learning/README.md) skill at `~/.claude/skills/learning`. Specs live in `<repo>/.learning/specs/` and the skill calls `learn.sh find` and `learn.sh build`.
 - Node.js with `npm`, for the review page tool `lavish-axi` (run with `npm exec --yes --package=lavish-axi@0.1.90 -- lavish-axi ...`, so no global install).
 - The top-level version is pinned; its dependencies still resolve by range. Bump the pin on purpose, after you check the new release.
@@ -80,7 +82,7 @@ Manual steps. There is no install script.
    ```sh
    git clone <this repo url> ~/code/ig-skills
    ```
-2. Install test-lock and register its hook. Follow [tools/test-lock/README.md](../../tools/test-lock/README.md).
+2. Optional: install [test-lock](../../tools/test-lock/README.md) if you also want a hash seal on test files. The skill does not need it.
 3. Install the learning skill. Follow [skills/learning/README.md](../learning/README.md).
 4. Give Claude Code this skill by linking the skill folder:
    ```sh
@@ -104,20 +106,19 @@ What you do as the user:
 
 1. Answer the interview questions (max 2 rounds).
 2. Read the review page and approve the spec, or ask for changes. No test code is written before you approve.
-3. When the agent says a test looks wrong, decide. Only you can unlock.
-4. When you are happy with the report, unlock in your own terminal:
-   ```sh
-   bash ~/.claude/hooks/test-lock.sh unlock
-   ```
+3. When the agent says an old test looks wrong, decide. That is a product decision.
+4. Read the report. It quotes the old-tests check: an `ok:` line, or each old test file that changed since the start. Each listed file needs your yes, or the run fails.
 
 QA mode always shows you the test plan first and runs nothing before you approve it.
 On a remote or staging target it only reads data. It never targets production.
 
 ## Tests
 
+The self-tests here are for the separate test-lock tool:
+
 ```sh
 PATH=/bin:/usr/bin:/opt/homebrew/bin bash ~/code/ig-skills/skills/test-engineer-irfan/tests/test-lock-check.sh
-# PASS: 6 cases (a, b, b2, c, d, e)
+# PASS: 30 cases (...)
 ```
 
 It tests `~/.claude/hooks/test-lock.sh` by default. Set `TL=<path to test-lock.sh>` to test another copy.
@@ -127,9 +128,7 @@ The Markdown workflow itself has no automated test.
 
 ## Limits and known gaps
 
-- Only the test lock is enforced by code. Everything else (spec first, approval gate, "never read the implementation", red check) is instructions the model follows. It can still drift; the user's review is the real gate.
-- test-lock patterns are for JavaScript and TypeScript test files (`*.spec.ts`, `*.test.tsx`, ...). Other languages need an edit in `test-lock.sh`.
-- While the lock is on, the agent cannot add a new test file either. A new rule means: unlock, add the spec row, write the test, lock again.
+- Only the old-tests check and the spec hash are backed by code. They show changes, they do not stop the agent. Everything else (spec first, approval gate, "never read the implementation", red check) is instructions the model follows. It can still drift; the user's review is the real gate.
 - The lazy context step reads one module doc. If the learning database is missing or stale, the spec has less context.
 - The review page needs `lavish-axi` through `npm exec`; on some setups `npx -y lavish-axi` fails.
 - Browser QA needs a headed browser the agent can drive. Without one, browser cases are BLOCKED, never faked.
