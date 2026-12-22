@@ -87,6 +87,36 @@ grep -q "use exec for writes" <<<"$out" || fail "query UPDATE must point to exec
 $X query "SET transaction_read_only=off; UPDATE t SET v='w'" -d "$DB" >/dev/null 2>&1; [ $? -eq 4 ] || fail "query 2 statements must exit 4"
 $X query "DO \$\$ BEGIN PERFORM set_config('default_transaction_read_only','off',false); COMMIT; UPDATE t SET v='w'; END \$\$" -d "$DB" >/dev/null 2>&1; [ $? -eq 4 ] || fail "query DO must exit 4"
 $X query "SELECT count(*) FROM t WHERE v='w'" -d "$DB" | grep -qx "  0" || fail "query must not write"
+# TRUNCATE never runs (Irfan, 20 Dec 2026): exit 3, with --yes too, in a file and in a DO block; the word in a string is fine
+$X exec "TRUNCATE t" -d "$DB" >/dev/null 2>&1; [ $? -eq 3 ] || fail "truncate must exit 3"
+$X exec "truncate table t cascade" -d "$DB" --yes >/dev/null 2>&1; [ $? -eq 3 ] || fail "truncate --yes must exit 3"
+$X exec "DO \$\$ BEGIN TRUNCATE t; END \$\$" -d "$DB" --yes >/dev/null 2>&1; [ $? -eq 3 ] || fail "truncate in DO must exit 3"
+R=$(mktemp -d); printf 'BEGIN;\nTRUNCATE t;\nCOMMIT;\n' > "$R/t.sql"
+$X run "$R/t.sql" -d "$DB" --yes >/dev/null 2>&1; [ $? -eq 3 ] || fail "run file with truncate must exit 3"
+rm -rf "$R"
+# the body of DO, of AS and of EXECUTE is code: a comment or a string there cannot hide the statement
+$X exec "TRUNCATE/**/t" -d "$DB" >/dev/null 2>&1; [ $? -eq 3 ] || fail "truncate with a comment as the blank must exit 3"
+$X exec "DO \$\$ BEGIN
+  -- don't keep old rows
+  TRUNCATE t;
+  RAISE NOTICE 'done';
+END \$\$" -d "$DB" >/dev/null 2>&1; [ $? -eq 3 ] || fail "truncate in DO after an apostrophe comment must exit 3"
+$X exec "CREATE FUNCTION pgx_f() RETURNS void LANGUAGE plpgsql AS \$\$ BEGIN /* it's */ TRUNCATE t; /* it's */ END \$\$" -d "$DB" >/dev/null 2>&1; [ $? -eq 3 ] || fail "truncate in a function body must exit 3"
+$X exec "DO 'BEGIN TRUNCATE t; END'" -d "$DB" >/dev/null 2>&1; [ $? -eq 3 ] || fail "truncate in a DO body given as a string must exit 3"
+$X exec "DO \$\$ BEGIN EXECUTE 'TRUNCATE t'; END \$\$" -d "$DB" >/dev/null 2>&1; [ $? -eq 3 ] || fail "truncate run by EXECUTE must exit 3"
+$X query "SELECT count(*) FROM t" -d "$DB" | grep -qx "  31" || fail "truncate must not empty the table"
+# the word where it is no statement runs: a comment in a DO block, a dollar string, the privilege, a quoted name
+$X exec "DO \$\$ BEGIN
+  -- do not truncate here
+  DELETE FROM t WHERE id = -1;
+END \$\$" -d "$DB" | grep -q "ok{" || fail "the word truncate in a comment inside DO must run"
+$X query "SELECT \$\$please truncate later\$\$ AS note" -d "$DB" | grep -q "please truncate later" || fail "the word truncate in a dollar string must run"
+$X exec "GRANT TRUNCATE ON t TO CURRENT_USER" -d "$DB" | grep -q "ok{" || fail "grant of the truncate privilege must run"
+$X query 'SELECT 7 AS "truncate"' -d "$DB" | grep -q "7" || fail "a quoted name truncate must run"
+$X exec "INSERT INTO t VALUES (100, 'truncate later')" -d "$DB" | grep -q "ok{" || fail "the word truncate in a string must run"
+# local UPDATE and DELETE are the rehearsal: no --yes needed
+$X exec "UPDATE t SET v='z' WHERE id=100" -d "$DB" | grep -q "ok{" || fail "local update must run"
+$X exec "DELETE FROM t WHERE id=100" -d "$DB" | grep -q "ok{" || fail "local delete must run"
 # -d is a plain name: a URI or conninfo could reach another host and skip the remote --yes gate
 $X query "SELECT 1" -d "postgresql:///$DB?host=/tmp" >/dev/null 2>&1; [ $? -eq 4 ] || fail "-d URI must exit 4"
 $X query "SELECT 1" -d "host=/tmp dbname=$DB" >/dev/null 2>&1; [ $? -eq 4 ] || fail "-d conninfo must exit 4"
@@ -100,6 +130,16 @@ printf 'NODE_ENV=development\nDATABASE_URL="postgresql://%s:x@localhost:5432/pos
 $X query "SELECT current_database()" --env "$E/.env" | grep -q "postgres" || fail "--env local url"
 printf 'DATABASE_URL=postgres://u:p%%40ss@db.example.invalid:5432/app\n' > "$E/r.env"
 $X exec "CREATE TABLE z(id int)" --env "$E/r.env" >/dev/null 2>&1; [ $? -eq 2 ] || fail "--env remote write must exit 2"
+# staging and production: every command needs --yes, a read too (Irfan, 20 Dec 2026); the gate comes before any connection
+$X query "SELECT 1" --env "$E/r.env" >/dev/null 2>&1; [ $? -eq 2 ] || fail "--env remote read must exit 2"
+$X tables --env "$E/r.env" >/dev/null 2>&1; [ $? -eq 2 ] || fail "--env remote tables must exit 2"
+PGHOST=db.example.invalid $X dbs >/dev/null 2>&1; [ $? -eq 2 ] || fail "PGHOST remote must exit 2"
+# a service name or a host address from the environment can point anywhere: they count as remote; local stays local
+PGSERVICE=prod $X dbs >/dev/null 2>&1; [ $? -eq 2 ] || fail "PGSERVICE must exit 2"
+PGHOSTADDR=10.0.0.5 $X dbs >/dev/null 2>&1; [ $? -eq 2 ] || fail "PGHOSTADDR remote must exit 2"
+PGHOST=/tmp $X dbs >/dev/null 2>&1; [ $? -eq 0 ] || fail "a local PGHOST must stay local"
+PGHOSTADDR=127.0.0.1 $X help >/dev/null 2>&1; [ $? -eq 0 ] || fail "a local PGHOSTADDR must stay local"
+$X help exec --env "$E/r.env" >/dev/null 2>&1; [ $? -eq 0 ] || fail "help must run without --yes"
 printf 'FOO=bar\n' > "$E/n.env"
 $X dbs --env "$E/n.env" >/dev/null 2>&1; [ $? -eq 4 ] || fail "--env without url must exit 4"
 rm -rf "$E"

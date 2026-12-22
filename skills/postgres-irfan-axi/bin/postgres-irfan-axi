@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # postgres-irfan-axi — agent-ergonomic bridge to LOCAL postgres.
 # One psql process per call, exits when done: connection always closed, RAM stays slim.
-# TOON output. Never drops a database, never runs psql backslash commands. DROP TABLE/SCHEMA, TRUNCATE need --yes.
+# TOON output. Never drops a database, never runs TRUNCATE or psql backslash commands. DROP TABLE/SCHEMA need --yes.
+# A database that is not local needs --yes for every command, a read too.
 set -uo pipefail
 
 VERSION="1.0.0"
@@ -67,6 +68,16 @@ PY
   [[ -z "$DB" ]] && DB="$d"
   [[ "$kind" == remote ]] && REMOTE=1
 fi
+# a PGHOST from the environment that is not local counts as remote too
+if [[ "$REMOTE" -eq 0 && -n "${PGHOST:-}" ]]; then
+  IFS=',' read -r -a hostList <<<"$PGHOST"
+  for h in "${hostList[@]}"; do
+    case "$h" in ""|localhost|127.0.0.1|::1|/*) ;; *) REMOTE=1 ;; esac
+  done
+fi
+# so does a host address that is not local, and a service name: its host sits in a file this tool does not read
+case "${PGHOSTADDR:-}" in ""|127.0.0.1|::1) ;; *) REMOTE=1 ;; esac
+[[ -n "${PGSERVICE:-}" ]] && REMOTE=1
 
 # psql -d also takes a URI or conninfo (any host), which would skip the remote --yes gate: plain names only
 [[ -z "$DB" || "$DB" =~ ^[A-Za-z_][A-Za-z0-9_\$-]*$ ]] || { echo "error{code:usage,msg:bad -d — plain database name only (letters digits _ \$ -), no URI or conninfo}"; exit 4; }
@@ -125,6 +136,42 @@ toon() {
 guard() {
   local rc
   UP=$(printf '%s' "$1" | perl -0777 -ne '
+    # truncate_in: 1 when TRUNCATE stands as a statement. Comments, strings and "names" are skipped; the body of DO,
+    # of AS (a function) and of a statement with EXECUTE is code and is read again; GRANT/REVOKE name the privilege.
+    sub truncate_in {
+      my ($s, $depth) = @_;
+      return 1 if $depth > 6;
+      my ($first, $prev, $exec, $grant) = ("", "", 0, 0);
+      pos($s) = 0;
+      while (!($s =~ /\G\z/gc)) {
+        if ($s =~ /\G(?:\s+|--[^\r\n]*)/gc) { next }
+        if ($s =~ /\G\/\*/gc) { my $d = 1; while ($d) { if ($s =~ /\G\/\*/gc) { $d++ } elsif ($s =~ /\G\*\//gc) { $d-- }
+          elsif ($s =~ /\G[^\/*]+/gc || $s =~ /\G[\/*]/gc) {} else { last } } next }
+        if ($s =~ /\G;/gc) { ($first, $prev, $exec, $grant) = ("", "", 0, 0); next }
+        my ($body, $kind);
+        if ($s =~ /\G[Ee]\x27((?:[^\x27\\]|\\.|\x27\x27)*)(?:\x27|\z)/gcs) { ($body, $kind) = ($1, "e") }
+        elsif ($s =~ /\G\x27((?:[^\x27]|\x27\x27)*)(?:\x27|\z)/gc) { ($body, $kind) = ($1, "q") }
+        elsif ($s =~ /\G(\$(?:[A-Za-z_\x80-\xff][\w\x80-\xff]*)?\$)/gc) { my $t = $1; $kind = "d";
+          if ($s =~ /\G(.*?)\Q$t\E/gcs) { $body = $1 } else { $s =~ /\G(.*)\z/gcs; $body = $1 } }
+        if (defined $body) {
+          if ($first eq "DO" || $prev eq "AS" || $exec) {
+            return 1 if $kind eq "e" && $body =~ /\\/;
+            $body =~ s/\x27\x27/\x27/g if $kind ne "d";
+            return 1 if truncate_in($body, $depth + 1);
+          }
+          $prev = "\x27"; next;
+        }
+        if ($s =~ /\G"(?:[^"]|"")*(?:"|\z)/gc) { $prev = "\""; next }
+        if ($s =~ /\G([A-Za-z_\x80-\xff][\w\$\x80-\xff]*)/gc) {
+          my $w = uc $1; $first = $w if $first eq ""; $exec = 1 if $w eq "EXECUTE";
+          $grant = 1 if $w eq "GRANT" || $w eq "REVOKE";
+          return 1 if $w eq "TRUNCATE" && !$grant;
+          $prev = $w; next;
+        }
+        $s =~ /\G./gcs; $prev = $&;
+      }
+      return 0;
+    }
     my $o = ""; exit 6 if /\0/;   # \0 marks statement ends below, so newlines inside strings can become spaces
     while (!/\G\z/gc) {
       if (/\G\\/gc) { exit 5 }
@@ -142,10 +189,15 @@ guard() {
       elsif (/\G\s+/gc) { $o .= " " }
       else { /\G./gcs; $o .= $& }
     }
-    $o =~ tr/\r\n\0/  \n/; $o =~ tr/ //s; print uc $o')
+    $o =~ tr/\r\n\0/  \n/; $o =~ tr/ //s; print uc $o; exit 7 if truncate_in($_, 0)')
   rc=$?
   if [[ $rc -eq 5 ]]; then # psql runs these itself: \! is a shell, \o \w \copy write files, \i \gexec run unchecked SQL
     echo "error{code:forbidden,msg:psql backslash commands (\\! \\o \\copy \\i \\gexec ...) are never allowed. Plain SQL only}"
+    exit 3
+  fi
+  # TRUNCATE never runs (Irfan, 20 Dec 2026), --yes or not; the word in a string, a comment or a GRANT is no statement
+  if [[ $rc -eq 7 ]]; then
+    echo "error{code:forbidden,msg:TRUNCATE is never allowed (Irfan, 20 Dec 2026). Use DELETE on local, after a rehearsal}"
     exit 3
   fi
   [[ $rc -ne 0 ]] && { echo "error{code:usage,msg:cannot parse SQL (unterminated quote or comment). Refused}"; exit 4; }
@@ -160,8 +212,8 @@ guard() {
     echo "error{code:forbidden,msg:server-side COPY to a file or PROGRAM is never allowed. Use COPY ... TO STDOUT}"
     exit 3
   fi
-  if grep -qE 'DROP[[:space:]]+(TABLE|SCHEMA)|TRUNCATE' <<<"$UP" && [[ "$YES" -ne 1 ]]; then
-    echo "error{code:needs_approval,msg:destructive statement (DROP TABLE/SCHEMA or TRUNCATE). Hand off to the user for approval, then re-run with --yes}"
+  if grep -qE 'DROP[[:space:]]+(TABLE|SCHEMA)' <<<"$UP" && [[ "$YES" -ne 1 ]]; then
+    echo "error{code:needs_approval,msg:destructive statement (DROP TABLE/SCHEMA). Hand off to the user for approval, then re-run with --yes}"
     exit 2
   fi
 }
@@ -301,7 +353,7 @@ cmd_help() {
   local topic="${ARGS[0]:-}"
   case "$topic" in
     query) echo 'query "<sql>" -d <db> [--limit N] [--full] — one read-only statement (server rejects writes), TOON rows, default 20 rows shown' ;;
-    exec)  echo 'exec "<sql>" -d <db> [--yes] — DDL/DML. DROP TABLE/SCHEMA/TRUNCATE need --yes (user-approved). DROP DATABASE always refused' ;;
+    exec)  echo 'exec "<sql>" -d <db> [--yes] — DDL/DML. DROP TABLE/SCHEMA need --yes (user-approved). DROP DATABASE and TRUNCATE always refused' ;;
     run)   echo 'run <f1.sql> [f2.sql...] -d <db> [--yes] [--no-tx] — run script files in order, each in single transaction (--no-tx for autocommit)' ;;
     desc)  echo 'desc <table> -d <db> — columns, indexes, foreign keys' ;;
     *) cat <<'EOF'
@@ -317,15 +369,22 @@ postgres-irfan-axi — local postgres bridge for agents. One process per call, n
   createdb <name>        create db (noop if exists)
   help [cmd]             this / per-command help
   --env <repo>/.env      any cmd: connect with the repo's DATABASE_URL (local → socket then TCP+password;
-                         remote/staging → as given, writes need --yes). -d defaults to the URL's db
+                         remote/staging → as given, every command needs --yes). -d defaults to the URL's db
 
-Rules: DROP DATABASE, psql \\ commands, COPY to file/PROGRAM never. DROP TABLE/SCHEMA/TRUNCATE need --yes after user approval.
+Rules: DROP DATABASE, TRUNCATE, psql \\ commands, COPY to file/PROGRAM never. DROP TABLE/SCHEMA need --yes after user approval.
+Not local (staging, production): every command needs --yes after user approval, a read too. Rehearse INSERT/UPDATE/DELETE on local first.
 -d takes a plain database name only (no URI, no conninfo).
 Env overrides: PGHOST PGPORT PGUSER PGPASSWORD PGX_PSQL. Default host: /tmp socket, then localhost.
 EOF
     ;;
   esac
 }
+
+# staging and production: nothing runs without Irfan's permission, a read too (Irfan, 20 Dec 2026)
+case "$CMD" in
+  help|-h|--help|version) ;;
+  *) [[ "$REMOTE" -eq 1 && "$YES" -ne 1 ]] && { echo "error{code:needs_approval,msg:$PGHOST is not local. Staging and production need the user's permission for every command, a read too. Hand off to the user, then re-run with --yes}"; exit 2; } ;;
+esac
 
 case "$CMD" in
   "")        cmd_dashboard ;;

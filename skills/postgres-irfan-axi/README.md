@@ -3,8 +3,8 @@
 A small bash command line tool and a Claude Code skill that let an AI agent use a LOCAL postgres database.
 It lists databases and tables, describes a table, runs read-only queries, runs DDL and DML, runs `.sql` files and creates databases.
 It prints short TOON text instead of psql tables.
-It refuses `DROP DATABASE`, psql backslash commands (`\!` shell, `\o`, `\copy`, `\i`, ...) and server-side `COPY` to a file or `PROGRAM`.
-It asks for approval before `DROP TABLE`, `DROP SCHEMA` or `TRUNCATE`.
+It refuses `DROP DATABASE`, `TRUNCATE`, psql backslash commands (`\!` shell, `\o`, `\copy`, `\i`, ...) and server-side `COPY` to a file or `PROGRAM`.
+It asks for approval before `DROP TABLE` or `DROP SCHEMA`, and before every command on a database that is not local.
 
 ## Why it exists
 
@@ -28,9 +28,9 @@ flowchart TD
   B -->|no| D[Use PG env vars, else socket /tmp then localhost:5432]
   C --> E{Statement check}
   D --> E
-  E -->|DROP DATABASE, psql backslash command, COPY to a file or PROGRAM| F[Refuse: exit 3]
-  E -->|DROP TABLE, DROP SCHEMA, TRUNCATE without --yes| G[Ask the user: exit 2]
-  E -->|write to a remote database without --yes| G
+  E -->|DROP DATABASE, TRUNCATE, psql backslash command, COPY to a file or PROGRAM| F[Refuse: exit 3]
+  E -->|DROP TABLE, DROP SCHEMA without --yes| G[Ask the user: exit 2]
+  E -->|any command on a remote database without --yes| G
   E -->|safe, or --yes after approval| H[Start one psql process]
   H --> I{psql exit code not 0, or an ERROR or FATAL line?}
   I -->|yes| J["error{code:sql,...}: exit 1"]
@@ -103,7 +103,7 @@ postgres-irfan-axi help query                   # one command
 postgres-irfan-axi version
 ```
 
-`--env <file>` reads `DATABASE_URL` (or the first `postgres://` URL) from the file. A local URL (`localhost`, `127.0.0.1`, `::1`) connects by socket first, then TCP with the URL's password. Any other host is "remote": `exec`, `run` and `createdb` there need `--yes`. The password goes to `PGPASSWORD`, never on the command line. `-d` defaults to the database in the URL.
+`--env <file>` reads `DATABASE_URL` (or the first `postgres://` URL) from the file. A local URL (`localhost`, `127.0.0.1`, `::1`) connects by socket first, then TCP with the URL's password. Any other host is "remote": every command there needs `--yes`, a read too. A `PGHOST` that is not local counts as remote as well. The password goes to `PGPASSWORD`, never on the command line. `-d` defaults to the database in the URL.
 
 `-d` takes a plain database name only (letters, digits, `_`, `$`, `-`). A URI or `key=value` connection string is refused (exit 4), because it could reach another host and skip the remote `--yes` check.
 
@@ -116,7 +116,7 @@ Output shape:
 - Error: `error{code,msg}`. SQL errors include the `DETAIL` and `HINT` lines.
 - `next:` lines suggest the next command.
 
-Exit codes: `0` ok, `1` SQL or connection error, `2` needs user approval (`--yes`), `3` forbidden (`DROP DATABASE`, `dropdb`, psql backslash commands, `COPY` to a file or `PROGRAM`), `4` usage error (also SQL the guard cannot parse, such as an unterminated quote, and a bad `-d`).
+Exit codes: `0` ok, `1` SQL or connection error, `2` needs user approval (`--yes`), `3` forbidden (`DROP DATABASE`, `dropdb`, `TRUNCATE`, psql backslash commands, `COPY` to a file or `PROGRAM`), `4` usage error (also SQL the guard cannot parse, such as an unterminated quote, and a bad `-d`).
 
 ## Tests
 

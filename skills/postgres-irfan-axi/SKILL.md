@@ -14,8 +14,8 @@ Binary: `postgres-irfan-axi` (on PATH, for example `~/bin`). TOON output (~40% f
 flowchart LR
   A[agent] -->|"cmd -d dbname"| B[postgres-irfan-axi]
   B --> G{guard}
-  G -->|"DROP DATABASE / psql backslash cmd / COPY to file"| X[refuse exit 3]
-  G -->|"DROP TABLE / TRUNCATE no --yes"| H[handoff user exit 2]
+  G -->|"DROP DATABASE / TRUNCATE / psql backslash cmd / COPY to file"| X[refuse exit 3]
+  G -->|"DROP TABLE no --yes, or a database that is not local no --yes"| H[handoff user exit 2]
   G -->|safe or --yes| P[psql one-shot]
   P --> D[(local postgres)]
   P -->|process exit| K[connection closed]
@@ -40,7 +40,10 @@ postgres-irfan-axi help [cmd]           reference
 ## Hard rules
 
 - **DROP DATABASE: never.** Tool refuses (exit 3), `dropdb` command refuses too. Do not work around via raw psql.
-- **DROP TABLE / DROP SCHEMA / TRUNCATE: user approval first.** Tool exits 2 with `needs_approval`. STOP, hand off to user, state exactly what will be dropped. Only after explicit yes: re-run with `--yes`. Never pass `--yes` preemptively.
+- **TRUNCATE: never**, on any database, `--yes` or not (exit 3), also inside a `DO` block, a function body or an `EXECUTE` string. To empty a local table use `DELETE FROM`.
+- **Local is the default.** A database that is not local (staging, production; from `--env`, `PGHOST`, `PGHOSTADDR` or any `PGSERVICE`): every command exits 2 without `--yes`, a read too. STOP and hand off to the user; `--yes` only after an explicit yes for that command.
+- **INSERT / UPDATE / DELETE meant for staging or production: rehearse on local first**, with before and after counts, and show the user the result before asking.
+- **DROP TABLE / DROP SCHEMA: user approval first.** Tool exits 2 with `needs_approval`. STOP, hand off to user, state exactly what will be dropped. Only after explicit yes: re-run with `--yes`. Never pass `--yes` preemptively.
 - **psql backslash commands (`\!`, `\o`, `\copy`, `\i`, `\gexec`...) and server-side `COPY` to a file or `PROGRAM`: refused** (exit 3). Plain SQL only.
 - `query` = ONE statement, read-only (server rejects writes; no `DO`/`CALL`). Writes go through `exec` or `run`.
 - `-d` = plain db name only. URI or `host=...` conninfo refused (exit 4).
