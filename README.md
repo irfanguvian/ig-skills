@@ -12,11 +12,11 @@ what it needs, how to install it, and its known limits.
 
 | Name | Type | What it does |
 |---|---|---|
-| [learning](skills/learning/) | skill + hooks | A per-project knowledge base in `.learning/`. The agent searches it before reading code and writes back what it learned at the end of each session. |
-| [test-engineer-irfan](skills/test-engineer-irfan/) | skill | Spec-first testing: write the rules, get them approved, write tests from the spec only, lock the tests, then let the agent write code. |
-| [postgres-irfan-axi](skills/postgres-irfan-axi/) | skill + CLI | A safe bridge from the agent to a **local** Postgres: short output, structured errors, row counts as proof, refuses destructive commands. |
+| [learning](skills/learning/) | skill | A per-project knowledge base in `.learning/`. The agent searches it once when it plans a task and saves what it learned at the verdict. |
+| [test-engineer-irfan](skills/test-engineer-irfan/) | skill | Spec-first testing: write the rules, get them approved, write tests from the spec only, then let the agent write code. The run ends with a list of every old test that changed. UI flows are filmed as narrated videos. |
+| [postgres-irfan-axi](skills/postgres-irfan-axi/) | skill + CLI | A safe bridge from the agent to a **local** Postgres: short output, structured errors, row counts as proof. Refuses `DROP DATABASE` and `TRUNCATE`, and asks before any command on a database that is not local. |
 | [figma-axi](skills/figma-axi/) | skill + CLI | Read Figma files, styles, design tokens, renders and comments through the Figma REST API, with compact output. |
-| [test-lock](tools/test-lock/) | tool + hook | Hash-locks test files so the agent cannot change them while it implements. Refuses to lock tests that fail lint or type checks. |
+| [test-lock](tools/test-lock/) | tool + hook | Hash-seals test files while the agent implements and shows what changed since the first lock. Every opening is logged. Refuses to lock tests that fail lint or type checks. |
 | [jobq](tools/jobq/) | tool + hook | One heavy job (build, test, lint, typecheck) at a time across every session on the machine, so the laptop does not run out of memory. |
 
 ## How they fit together
@@ -25,12 +25,13 @@ what it needs, how to install it, and its known limits.
 flowchart LR
   A[New task] --> B[learning: search what we already know]
   B --> C[test-engineer-irfan: spec, approval, tests]
-  C --> D[test-lock: lint check, then lock the tests]
+  C --> D[Lint and types on the new tests]
   D --> E[Agent writes code]
   E --> F[jobq: run build and tests one at a time]
   E --> G[postgres-irfan-axi: check the data]
   E --> H[figma-axi: compare with the design]
-  F --> I[learning: save what changed]
+  F --> J[test-engineer-irfan: old-tests check, narrated video of UI flows]
+  J --> I[learning: save what changed]
 ```
 
 ## Install

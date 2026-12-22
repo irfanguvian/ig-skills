@@ -2,7 +2,7 @@
 
 A Claude Code skill that gives each project a small, local "learning database" in `<repo>/.learning/`.
 It holds what an agent learned about the codebase: the business process, one short note per module, every decision, and one verdict block per session.
-A set of hooks makes the agent search this database before it greps the code, and reminds it to save what it learned before it stops.
+The agent uses it twice per task: one `learn.sh find` when it plans, one save at the verdict. No Claude Code hooks run since the lean flow (2026-11-01); the only hook left is a git `post-checkout` that lets worktrees share the main checkout's database.
 The database is plain Markdown. It never leaves your machine (`.learning/.gitignore` is `*`).
 
 ## Why it exists
@@ -21,18 +21,12 @@ Search and rebuild are plain grep and Python. No LLM runs inside the tool.
 
 ```mermaid
 flowchart TD
-  A[Session starts] --> B[session-start hook: print search rule, module ids, last session header + next line]
-  B --> C[Agent wants to search the code]
-  C --> D[pre-search hook: look up the same words in .learning first]
-  D --> E[Hits added to the agent's context. Search still runs]
-  E --> F[Agent edits a note in .learning]
-  F --> G[post-edit hook: rebuild INDEX.md and graph files]
-  G --> H[Agent tries to stop]
-  H --> I{stop hook: files edited since the last save?}
-  I -->|yes| J[Block the stop once or twice: run /learning save first]
-  I -->|no| K[Stop]
-  J --> L["/learning save: session block, decisions, module notes, learn.sh build"]
-  L --> K
+  A[Task starts] --> B[Plan: one learn.sh find, max 5 words]
+  B --> C[Read its decision lines and at most 3 docs it names]
+  C --> D[Agent works. A miss falls back to Grep]
+  D --> E[Verdict: learn.sh decide numbers the new decisions]
+  E --> F[Session block in SESSIONS.md, changed module docs fixed in place]
+  F --> G[learn.sh build: INDEX.md and graph files]
 ```
 
 Layout of the database:
@@ -55,6 +49,8 @@ Linked git worktrees never get their own `.learning/`. The tool and every hook f
 
 ### The hooks
 
+The four Claude Code hooks below are off since the lean flow (2026-11-01). `learn.sh hooks install` adds only the git `post-checkout` seed, and `learn.sh doctor` reports a learning hook still registered in `.claude/settings.local.json` as a problem. The scripts stay in `hooks/` for reference.
+
 | Hook | Event | What it does | Blocks? |
 |---|---|---|---|
 | `learning-session-start.sh` | `SessionStart` | If `.learning/INDEX.md` exists: prints the search rule, the ids of the `concept` and `guide` rows of `INDEX.md` (`+N more` for the rest), the newest `SESSIONS.md` header and its `next:` line into the agent's context, under 2 KB (Claude Code shows the agent only the first 2 KB of hook output). No database but a project file (`package.json`, `pyproject.toml`, `go.mod`, ...): prints one line that suggests `/learning onboard`. | no |
@@ -72,8 +68,8 @@ Each hook appends one JSON line per event to `~/.claude/learning-metrics.jsonl`.
 - Python 3.9 or newer (uses `str.removesuffix`). Tested on 3.9 and 3.10. Standard library only.
 - `jq` (without it `learning-session-start.sh` still prints the context but logs no metrics, `learning-git-post-checkout.sh` does not need it, the other three hooks exit quietly).
 - git 2.31 or newer (uses `git rev-parse --path-format=absolute`).
-- Claude Code, for the skill and the hooks.
-- Fixed paths: the hooks call `~/.claude/skills/learning/bin/learn.sh`, and `hooks install` registers the hook scripts at `~/.claude/hooks/`.
+- Claude Code, for the skill.
+- Fixed paths: the skill calls `~/.claude/skills/learning/bin/learn.sh`, and `doctor` compares the scripts in `~/.claude/hooks/` with the copies in `hooks/`.
 - macOS bits, with fallbacks:
   - `/usr/bin/lockf` serialises `build`, `migrate` and `decide` (one writer per database). Without it, `flock` is used. With neither, builds run unlocked and `decide` refuses to save.
   - `stats` uses BSD `date -v`, and falls back to GNU `date -d`.
@@ -89,11 +85,11 @@ Manual steps. There is no install script.
    ```sh
    git clone <this repo url> ~/code/ig-skills
    ```
-2. Link the skill folder. The path must be exactly `~/.claude/skills/learning`, because the hooks call `learn.sh` there:
+2. Link the skill folder. The path must be exactly `~/.claude/skills/learning`, because the skill calls `learn.sh` there:
    ```sh
    ln -s ~/code/ig-skills/skills/learning ~/.claude/skills/learning
    ```
-3. Put the four Claude Code hook scripts where the settings point:
+3. Put the four hook scripts where `learn.sh doctor` looks for them. They stay off; `doctor` only checks they match:
    ```sh
    mkdir -p ~/.claude/hooks
    for h in session-start pre-search post-edit stop; do
@@ -101,38 +97,12 @@ Manual steps. There is no install script.
    done
    ```
    `learn.sh doctor` checks these match the copies in the skill folder. `learn.sh fix` copies them back if they go missing or stale.
-4. Register the hooks per project. From the project's root folder either run:
+4. From the project's root folder, install the git worktree seed:
    ```sh
    bash ~/.claude/skills/learning/bin/learn.sh hooks install
    ```
-   which writes `.claude/settings.local.json` (Claude Code does not commit it) and installs the git `post-checkout` worktree hook,
-   or add this by hand to `<repo>/.claude/settings.local.json`. Use the full path to your home folder in place of `<home>`:
-   ```json
-   {
-     "hooks": {
-       "SessionStart": [
-         { "hooks": [{ "type": "command", "command": "bash <home>/.claude/hooks/learning-session-start.sh" }] }
-       ],
-       "PreToolUse": [
-         { "matcher": "Grep|Glob|Bash",
-           "hooks": [{ "type": "command", "command": "bash <home>/.claude/hooks/learning-pre-search.sh", "timeout": 10 }] }
-       ],
-       "PostToolUse": [
-         { "matcher": "Edit|Write|MultiEdit",
-           "hooks": [{ "type": "command", "command": "bash <home>/.claude/hooks/learning-post-edit.sh", "timeout": 30 }] }
-       ],
-       "Stop": [
-         { "hooks": [{ "type": "command", "command": "bash <home>/.claude/hooks/learning-stop.sh", "timeout": 10 }] }
-       ]
-     }
-   }
-   ```
-   By hand, also copy the worktree hook (skip this if the repo already has a `post-checkout` hook; merge it by hand then):
-   ```sh
-   cp ~/code/ig-skills/skills/learning/hooks/learning-git-post-checkout.sh <repo>/.git/hooks/post-checkout
-   chmod +x <repo>/.git/hooks/post-checkout
-   ```
-5. Restart Claude Code so it loads the hooks.
+   It copies `learning-git-post-checkout.sh` to `.git/hooks/post-checkout`, or tells you to merge it by hand when that hook already exists. It adds no Claude Code hooks.
+5. Restart Claude Code so it loads the skill.
 6. Check it: `bash ~/.claude/skills/learning/bin/learn.sh doctor` (run from the repo root).
 
 Environment variables (all optional):
